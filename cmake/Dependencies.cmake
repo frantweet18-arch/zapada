@@ -44,6 +44,16 @@ set(SFIZZ_USE_SNDFILE OFF CACHE BOOL "" FORCE)
 set(SFIZZ_GIT_SUBMODULE_CHECK OFF CACHE BOOL "" FORCE)
 set(ENABLE_LTO OFF CACHE BOOL "" FORCE)
 set(CMAKE_CXX_STANDARD 17 CACHE STRING "" FORCE)
+# Parche para clang moderno (Xcode 16): atomic_queue.h de sfizz 1.2.3 usa
+# "Base::template f(...)" sin lista de argumentos de plantilla, y clang 17+ lo rechaza.
+set(_aq "${sfizz_SOURCE_DIR}/external/atomic_queue/include/atomic_queue/atomic_queue.h")
+if(EXISTS "${_aq}")
+    file(READ "${_aq}" _aq_text)
+    string(REPLACE "Base::template do_pop_any(" "Base::do_pop_any(" _aq_text "${_aq_text}")
+    string(REPLACE "Base::template do_push_any(" "Base::do_push_any(" _aq_text "${_aq_text}")
+    file(WRITE "${_aq}" "${_aq_text}")
+endif()
+
 add_subdirectory(${sfizz_SOURCE_DIR} ${sfizz_BINARY_DIR} EXCLUDE_FROM_ALL)
 # Zapada y sus dependencias van en C++20; sfizz se compila en 17.
 unset(CMAKE_CXX_STANDARD CACHE)
