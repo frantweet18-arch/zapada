@@ -13,7 +13,7 @@ if(APPLE)
     endif()
 endif()
 
-project(Zapada VERSION 0.2.0 LANGUAGES C CXX)
+project(Zapada VERSION 0.3.0 LANGUAGES C CXX)
 
 # Runtime estático de MSVC en todas las dependencias (igual que los demos de Tracktion).
 if(MSVC)
@@ -48,6 +48,8 @@ target_sources(zapada_core PRIVATE
     src/engine/Effects.h
     src/engine/MidiCapture.cpp
     src/engine/MidiCapture.h
+    src/engine/AudioLoopRecorder.cpp
+    src/engine/AudioLoopRecorder.h
     src/engine/LoopController.cpp
     src/engine/LoopController.h
     src/engine/ZapadaEngine.h
@@ -58,8 +60,13 @@ target_sources(zapada_core PRIVATE
     src/plugins/Sf2Plugin.cpp
     src/plugins/Sf2Plugin.h
     src/plugins/LimiterPlugin.cpp
+    src/plugins/CustomEffects.cpp
+    src/plugins/CustomEffects.h
     src/plugins/LimiterPlugin.h
     src/ui/ArrangeView.cpp
+    src/ui/AutomationLane.cpp
+    src/ui/EffectsView.cpp
+    src/ui/EffectsView.h
     src/ui/ArrangeView.h
     src/ui/KeyboardCard.cpp
     src/ui/KeyboardCard.h

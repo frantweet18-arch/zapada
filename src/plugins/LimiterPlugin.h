@@ -39,8 +39,32 @@ public:
     void initialise (const te::PluginInitialisationInfo&) override {}
     void deinitialise() override {}
 
+    /** Reloj del master: a qué hora real se procesó un bloque y a qué punto del proyecto correspondía.
+        Con eso se alinea lo que entra por la interfaz de audio (grabación de loops). */
+    bool getTimelineAtWall (double wallSeconds, double& editSeconds) const
+    {
+        if (! clockPlaying.load())
+            return false;
+
+        const double w = clockWall.load();
+
+        if (juce::Time::getMillisecondCounterHiRes() * 0.001 - w > 0.5)
+            return false;
+
+        editSeconds = clockEdit.load() + (wallSeconds - w);
+        return true;
+    }
+
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
+        clockPlaying = fc.isPlaying && ! fc.isRendering;
+
+        if (clockPlaying.load())
+        {
+            clockWall = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            clockEdit = fc.editTime.getStart().inSeconds();
+        }
+
         if (fc.destBuffer == nullptr)
             return;
 
@@ -54,6 +78,9 @@ public:
     }
 
 private:
+    std::atomic<double> clockWall { 0.0 }, clockEdit { 0.0 };
+    std::atomic<bool> clockPlaying { false };
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LimiterPlugin)
 };
 } // namespace zapada

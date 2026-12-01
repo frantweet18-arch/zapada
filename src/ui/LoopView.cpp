@@ -602,8 +602,7 @@ void LoopView::cellMenu (te::AudioTrack& t, int scene)
 
     if (cell.clip == nullptr)
     {
-        if (! audio)
-            m.addItem (1, u8"Grabar un loop acá (tocando el teclado)"_s);
+        m.addItem (1, audio ? u8"Grabar audio acá (micrófono o guitarra)"_s : u8"Grabar un loop acá (tocando el teclado)"_s);
 
         if (! audio && isDrumTrack (session, t))
             m.addItem (2, u8"Armar un ritmo con pasos…"_s);
@@ -617,8 +616,7 @@ void LoopView::cellMenu (te::AudioTrack& t, int scene)
         if (! audio && isDrumTrack (session, t) && dynamic_cast<te::MidiClip*> (cell.clip) != nullptr)
             m.addItem (2, u8"Editar el ritmo (pasos)…"_s);
 
-        if (! audio)
-            m.addItem (1, "Volver a grabar esta celda");
+        m.addItem (1, "Volver a grabar esta celda");
 
         juce::PopupMenu copy;
 

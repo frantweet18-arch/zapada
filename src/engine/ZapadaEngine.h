@@ -30,6 +30,19 @@ public:
     void showInfoMessage (const juce::String&) override {}
 };
 
+/** Límites más generosos que los de fábrica: la cadena de efectos es libre. */
+class ZapadaBehaviour : public te::EngineBehaviour
+{
+public:
+    te::EditLimits getEditLimits() override
+    {
+        te::EditLimits limits;
+        limits.maxPluginsOnTrack = 64;
+        limits.maxNumMasterPlugins = 40;
+        return limits;
+    }
+};
+
 inline std::unique_ptr<te::Engine> createEngine (ZapadaUIBehaviour** uiOut = nullptr)
 {
     auto ui = std::make_unique<ZapadaUIBehaviour>();
@@ -37,6 +50,6 @@ inline std::unique_ptr<te::Engine> createEngine (ZapadaUIBehaviour** uiOut = nul
     if (uiOut != nullptr)
         *uiOut = ui.get();
 
-    return std::make_unique<te::Engine> ("Zapada", std::move (ui), std::make_unique<te::EngineBehaviour>());
+    return std::make_unique<te::Engine> ("Zapada", std::move (ui), std::make_unique<ZapadaBehaviour>());
 }
 } // namespace zapada

@@ -9,7 +9,7 @@ class EffectPanel : public juce::Component
 {
 public:
     EffectPanel (Session&, te::Plugin::Ptr, juce::String title, juce::String help);
-    static void show (Session&, te::AudioTrack&, te::Plugin&);
+    static void show (Session&, const juce::String& ownerName, te::Plugin&);
 
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -50,7 +50,8 @@ private:
     Session& session;
     te::EditItemID trackId;
     juce::Label name, instrument;
-    juce::TextButton inserts[maxInserts];
+    static constexpr int stripSlots = 4;
+    juce::TextButton inserts[stripSlots];
     juce::Slider reverb, delay, pan, fader;
     juce::Label reverbL { {}, "Reverb" }, delayL { {}, "Eco" }, panL { {}, "Pan" };
     juce::TextButton muteB { "M" }, soloB { "S" };
@@ -67,6 +68,7 @@ public:
 
     void rebuild();
     void refresh();
+    void releaseEdit()   { strips.clear(); master.reset(); }
     void resized() override;
     void paint (juce::Graphics& g) override   { g.fillAll (theme::background); }
 

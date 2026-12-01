@@ -2,6 +2,7 @@
 #include "engine/Text.h"
 #include "GmCatalog.h"
 #include "plugins/SfizzPlugin.h"
+#include "plugins/CustomEffects.h"
 #include "plugins/LimiterPlugin.h"
 #include "plugins/Sf2Plugin.h"
 
@@ -13,6 +14,9 @@ BuiltInInstruments::BuiltInInstruments (te::Engine& e)
     engine.getPluginManager().createBuiltInType<SfizzPlugin>();
     engine.getPluginManager().createBuiltInType<Sf2Plugin>();
     engine.getPluginManager().createBuiltInType<LimiterPlugin>();
+    engine.getPluginManager().createBuiltInType<DistortionPlugin>();
+    engine.getPluginManager().createBuiltInType<TremoloPlugin>();
+    engine.getPluginManager().createBuiltInType<LoFiPlugin>();
 
     // Los de siempre, a un clic. Los ids quedan fijos porque se guardan en teclados.json.
     instruments = {

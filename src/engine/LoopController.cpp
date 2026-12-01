@@ -63,7 +63,7 @@ te::MonotonicBeat getLaunchPosition (te::Edit& e)
 
 //==============================================================================
 LoopController::LoopController (Session& s)
-    : session (s)
+    : session (s), recorder (std::make_unique<AudioLoopRecorder> (s))
 {
     startTimerHz (60);
 }
@@ -226,10 +226,12 @@ void LoopController::recordCell (te::AudioTrack& t, int scene)
 {
     cancelRecording();
 
-    if (kindOf (t) == TrackKind::audio)
+    const bool audio = kindOf (t) == TrackKind::audio;
+
+    if (audio && ! session.hasAudioInput())
     {
         if (session.onMessage)
-            session.onMessage (u8"Las pistas de audio se graban en el modo Pro. En Loop podés importar un loop de audio con clic derecho en la celda."_s);
+            session.onMessage (u8"No se encontró ninguna entrada de audio. Revisá la interfaz en Ajustes."_s);
 
         return;
     }
@@ -237,7 +239,7 @@ void LoopController::recordCell (te::AudioTrack& t, int scene)
     // alguien tiene que estar tocando en esta pista
     auto& keyboards = session.getKeyboards();
 
-    if (keyboards.findKeyboardFor (t.itemID) == nullptr)
+    if (! audio && keyboards.findKeyboardFor (t.itemID) == nullptr)
     {
         const auto& connected = keyboards.getConnected();
 
@@ -258,7 +260,7 @@ void LoopController::recordCell (te::AudioTrack& t, int scene)
 
     if (session.isPlaying())
     {
-        start = session.quantiseBarCeil (pos + 0.12);
+        start = session.quantiseBarCeil (pos + (audio ? 0.45 : 0.12));
     }
     else
     {
@@ -275,11 +277,27 @@ void LoopController::recordCell (te::AudioTrack& t, int scene)
     rec.numBars = bars;
     rec.startSeconds = start;
     rec.endSeconds = start + bar * bars;
+    rec.audio = audio;
 
     if (! session.isMetronomeOn())
         session.setMetronome (true);
 
-    session.getCapture().start();
+    if (audio)
+    {
+        if (! recorder->start ((int) t.state[tags::input], rec.startSeconds, rec.endSeconds))
+        {
+            rec.active = false;
+
+            if (session.onMessage)
+                session.onMessage (u8"No se pudo abrir la entrada de audio."_s);
+
+            return;
+        }
+    }
+    else
+    {
+        session.getCapture().start();
+    }
 
     if (onChanged)
         onChanged();
@@ -291,8 +309,71 @@ void LoopController::cancelRecording()
         return;
 
     rec.active = false;
-    session.getCapture().stop();
-    session.getCapture().takeEvents();
+
+    if (rec.audio)
+    {
+        recorder->cancel();
+    }
+    else
+    {
+        session.getCapture().stop();
+        session.getCapture().takeEvents();
+    }
+
+    if (onChanged)
+        onChanged();
+}
+
+void LoopController::finishAudioRecording()
+{
+    auto* track = session.findTrack (rec.track);
+    juce::AudioBuffer<float> captured;
+    rec.active = false;
+
+    if (track == nullptr || ! recorder->takeResult (captured))
+    {
+        if (onChanged)
+            onChanged();
+
+        return;
+    }
+
+    // el audio se guarda dentro de la carpeta del proyecto
+    auto dir = session.getProjectFile().getParentDirectory().getChildFile ("Loops");
+    dir.createDirectory();
+    const auto name = juce::File::createLegalFileName (track->getName()) + "-escena" + juce::String (rec.scene + 1)
+                      + "-" + juce::Time::getCurrentTime().formatted ("%H%M%S") + ".wav";
+    auto file = dir.getChildFile (name);
+
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (new juce::FileOutputStream (file), recorder->getSampleRate(),
+                                                                                1, 24, {}, 0));
+
+        if (writer == nullptr)
+        {
+            if (session.onMessage)
+                session.onMessage (u8"No se pudo guardar el audio grabado."_s);
+
+            return;
+        }
+
+        writer->writeFromAudioSampleBuffer (captured, 0, captured.getNumSamples());
+    }
+
+    auto* slot = getSlot (*track, rec.scene);
+
+    if (importAudio (*track, rec.scene, file))
+        if (slot != nullptr)
+            if (auto* clip = slot->getClip())
+            {
+                clip->setName ("Loop " + juce::String (rec.scene + 1));
+
+                if (auto lh = clip->getLaunchHandle())
+                    lh->play (getLaunchPosition (session.getEdit()));
+            }
+
+    session.markDirty();
 
     if (onChanged)
         onChanged();
@@ -306,6 +387,30 @@ void LoopController::timerCallback()
     if (! session.isPlaying())
     {
         cancelRecording();
+        return;
+    }
+
+    if (rec.audio)
+    {
+        const double now = session.getPositionSeconds();
+        const auto st = recorder->getState();
+
+        if (st == AudioLoopRecorder::State::done)
+        {
+            finishAudioRecording();
+        }
+        else if (st == AudioLoopRecorder::State::waiting && now > rec.startSeconds + 0.5)
+        {
+            cancelRecording();
+
+            if (session.onMessage)
+                session.onMessage (u8"No llegó señal de la interfaz de audio; la grabación se canceló."_s);
+        }
+        else if (st == AudioLoopRecorder::State::idle || st == AudioLoopRecorder::State::failed)
+        {
+            cancelRecording();
+        }
+
         return;
     }
 
@@ -413,7 +518,7 @@ void LoopController::copyCell (te::AudioTrack& t, int from, int to)
         onChanged();
 }
 
-bool LoopController::importAudio (te::AudioTrack& t, int scene, const juce::File& file)
+bool LoopController::importAudio (te::AudioTrack& t, int scene, const juce::File& file, double lengthSeconds, double offsetSeconds)
 {
     auto* slot = getSlot (t, scene);
 
@@ -424,13 +529,17 @@ bool LoopController::importAudio (te::AudioTrack& t, int scene, const juce::File
         old->removeFromParent();
 
     te::AudioFile af (session.getEngine(), file);
-    const double secs = af.getLength();
+    double secs = af.getLength();
 
     if (secs <= 0.0)
         return false;
 
+    if (lengthSeconds > 0.0)
+        secs = std::min (secs - offsetSeconds, lengthSeconds);
+
     auto wc = te::insertWaveClip (*slot, file.getFileNameWithoutExtension(), file,
-                                  te::ClipPosition { { session.toTime (0.0), tracktion::TimeDuration::fromSeconds (secs) } },
+                                  te::ClipPosition { { session.toTime (0.0), tracktion::TimeDuration::fromSeconds (secs) },
+                                                     tracktion::TimeDuration::fromSeconds (offsetSeconds) },
                                   te::DeleteExistingClips::yes);
 
     if (wc == nullptr)

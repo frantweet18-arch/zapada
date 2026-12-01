@@ -14,6 +14,8 @@ namespace zapada
 constexpr int numScenes = 8;
 
 /** Todo lo que no es pantalla: el proyecto abierto, el transporte, las pistas, la mezcla y la grabación. */
+class LimiterPlugin;
+
 class Session : private juce::Timer
 {
 public:
@@ -25,6 +27,8 @@ public:
     BuiltInInstruments& getInstruments() noexcept   { return instruments; }
     KeyboardManager& getKeyboards() noexcept        { return keyboards; }
 
+    /** El proyecto actual se va a cerrar: la interfaz tiene que soltar todo lo que tenga de él. */
+    std::function<void()> onEditClosing;
     /** Se abrió otro proyecto: la interfaz tiene que rearmarse entera. */
     std::function<void()> onEditReplaced;
     /** Se agregó, borró o cambió de lugar una pista (o cambió quién toca dónde). */
@@ -121,12 +125,40 @@ public:
     te::Plugin* addInsert (te::AudioTrack&, const juce::String& effectId);
     void removeInsert (te::AudioTrack&, te::Plugin&);
 
+    /** Cadena de efectos libre: sobre una pista o (con nullptr) sobre el master. Los efectos van
+        antes del volumen; la posición cuenta solo efectos (0 = el primero, -1 = al final). */
+    te::PluginList& getChain (te::AudioTrack* trackOrMaster);
+    std::vector<te::Plugin*> getChainInserts (te::AudioTrack* trackOrMaster);
+    te::Plugin* addInsertAt (te::AudioTrack* trackOrMaster, const juce::String& effectId, int position);
+    void moveInsert (te::AudioTrack* trackOrMaster, te::Plugin&, int newPosition);
+    void removeChainInsert (te::AudioTrack* trackOrMaster, te::Plugin&);
+
+    //==============================================================================
+    // Automatización: curvas que mueven un parámetro a lo largo de la canción
+    struct AutomationTarget
+    {
+        juce::String label;
+        std::function<te::AutomatableParameter::Ptr()> resolve;     // se crea recién al elegirlo (ej. los envíos)
+    };
+
+    /** Todo lo que se puede automatizar en una pista: volumen, paneo, envíos y los parámetros de cada efecto. */
+    std::vector<AutomationTarget> getAutomationTargets (te::AudioTrack&);
+
+    /** Posicion (en getAutomationTargets) del parametro n de un efecto de la pista; -1 si no esta. */
+    int getAutomationIndexFor (te::AudioTrack&, te::Plugin&, int paramIndex);
+
     //==============================================================================
     // Grabación de MIDI por escenas (modo Loop) y utilidades de clips
     MidiCapture& getCapture() noexcept                { return capture; }
     tracktion::TimePosition toTime (double seconds) const    { return tracktion::TimePosition::fromSeconds (seconds); }
 
     void markDirty()                                  { dirty = true; }
+
+    /** Pasa una hora real (segundos, la de juce::Time) a posición del proyecto, si está sonando. */
+    bool getTimelineAtWall (double wallSeconds, double& editSeconds) const;
+
+    /** Latencia de ida y vuelta de la interfaz de audio, en segundos. */
+    double getRoundTripLatencySeconds() const;
 
 private:
     void timerCallback() override;
@@ -139,6 +171,7 @@ private:
     te::AudioTrack* createTrackSlot (const juce::String& name);
     te::AudioTrack* getBusTrack (int bus);
     te::Plugin* findSendPlugin (te::AudioTrack&, int bus) const;
+    te::Plugin* ensureSendPlugin (te::AudioTrack&, int bus);
     void handleKnob (const juce::String& recordId, int knob, float value);
     double outputLatencySeconds() const;
     void loadSettings();
@@ -151,8 +184,10 @@ private:
 
     std::unique_ptr<te::Edit> edit;
     juce::File projectFile;
+    std::atomic<LimiterPlugin*> masterLimiter { nullptr };
     bool recording = false;
     bool dirty = false;
+    bool clickBeforeRecord = false;
     double recordStartSeconds = 0.0;
     double recordQuantise = 0.0;
     int autosaveCounter = 0;

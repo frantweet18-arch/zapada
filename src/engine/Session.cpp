@@ -139,6 +139,11 @@ void Session::closeEdit()
 {
     if (edit != nullptr)
     {
+        if (onEditClosing)
+            onEditClosing();
+
+        masterLimiter = nullptr;
+
         edit->getTransport().stop (true, true);
         keyboards.attachEdit (nullptr);
         edit.reset();
@@ -179,10 +184,33 @@ void Session::ensureMasterLimiter()
 
     for (auto* p : list)
         if (p->getPluginType() == LimiterPlugin::xmlTypeName)
+        {
+            masterLimiter = dynamic_cast<LimiterPlugin*> (p);
             return;
+        }
 
     if (auto plugin = edit->getPluginCache().createNewPlugin (LimiterPlugin::xmlTypeName, {}))
+    {
         list.insertPlugin (plugin, 0, nullptr);
+        masterLimiter = dynamic_cast<LimiterPlugin*> (plugin.get());
+    }
+}
+
+bool Session::getTimelineAtWall (double wallSeconds, double& editSeconds) const
+{
+    if (auto* l = masterLimiter.load())
+        return l->getTimelineAtWall (wallSeconds, editSeconds);
+
+    return false;
+}
+
+double Session::getRoundTripLatencySeconds() const
+{
+    if (auto* dev = engine.getDeviceManager().deviceManager.getCurrentAudioDevice())
+        if (dev->getCurrentSampleRate() > 0.0)
+            return (double) (dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples()) / dev->getCurrentSampleRate();
+
+    return 0.0;
 }
 
 te::LevelMeterPlugin* Session::getMasterMeter()
@@ -428,8 +456,10 @@ void Session::startRecording()
 
     armAudioInputs();
 
+    clickBeforeRecord = edit->clickTrackEnabled.get();
+
     if (isCountInOn())
-        edit->clickTrackEnabled = true;
+        edit->clickTrackEnabled = true;     // la cuenta se escucha aunque el metrónomo esté apagado
 
     recordStartSeconds = getPositionSeconds();
     capture.start();
@@ -450,6 +480,7 @@ void Session::finishRecording()
     const double endPos = getPositionSeconds();
     capture.stop();
     edit->getTransport().stop (false, false);      // cierra los audios grabados y los deja como clips
+    edit->clickTrackEnabled = clickBeforeRecord;
 
     auto events = capture.takeEvents();
     double last = recordStartSeconds;
@@ -972,11 +1003,23 @@ void Session::setSend (te::AudioTrack& t, int bus, float level)
     markDirty();
 }
 
-te::Plugin* Session::addInsert (te::AudioTrack& t, const juce::String& effectId)
+te::PluginList& Session::getChain (te::AudioTrack* t)
+{
+    return t != nullptr ? t->pluginList : edit->getMasterPluginList();
+}
+
+std::vector<te::Plugin*> Session::getChainInserts (te::AudioTrack* t)
+{
+    return getInserts (getChain (t));
+}
+
+te::Plugin* Session::addInsertAt (te::AudioTrack* t, const juce::String& effectId, int position)
 {
     const auto* info = findEffect (effectId);
+    auto& list = getChain (t);
+    auto inserts = getInserts (list);
 
-    if (info == nullptr || (int) getInserts (t).size() >= maxInserts)
+    if (info == nullptr || (int) inserts.size() >= maxInserts)
         return nullptr;
 
     auto plugin = edit->getPluginCache().createNewPlugin (info->xmlType, {});
@@ -984,22 +1027,154 @@ te::Plugin* Session::addInsert (te::AudioTrack& t, const juce::String& effectId)
     if (plugin == nullptr)
         return nullptr;
 
-    int index = t.pluginList.size();
+    int index;
 
-    if (auto* vol = t.getVolumePlugin())
-        index = t.pluginList.indexOf (vol);
+    if (position >= 0 && position < (int) inserts.size())
+    {
+        index = list.indexOf (inserts[(size_t) position]);
+    }
+    else if (t != nullptr)
+    {
+        index = t->getVolumePlugin() != nullptr ? list.indexOf (t->getVolumePlugin()) : list.size();
+    }
+    else
+    {
+        index = list.size();
 
-    t.pluginList.insertPlugin (plugin, index, nullptr);
+        for (auto* p : list)                                      // en el master, antes del limitador
+            if (p->getPluginType() == LimiterPlugin::xmlTypeName)
+                index = list.indexOf (p);
+    }
+
+    list.insertPlugin (plugin, juce::jmax (0, index), nullptr);
     edit->restartPlayback();
     markDirty();
     return plugin.get();
 }
 
-void Session::removeInsert (te::AudioTrack&, te::Plugin& p)
+te::Plugin* Session::addInsert (te::AudioTrack& t, const juce::String& effectId)
+{
+    return addInsertAt (&t, effectId, -1);
+}
+
+void Session::moveInsert (te::AudioTrack* t, te::Plugin& p, int newPosition)
+{
+    auto& list = getChain (t);
+    auto inserts = getInserts (list);
+    newPosition = juce::jlimit (0, (int) inserts.size() - 1, newPosition);
+
+    auto* target = inserts[(size_t) newPosition];
+
+    if (target == &p || list.indexOf (&p) < 0)
+        return;
+
+    // los plugins comparten su nodo padre con otras cosas: los índices son los del ValueTree, no los de la lista
+    auto parent = p.state.getParent();
+
+    if (parent.isValid() && parent == target->state.getParent())
+        parent.moveChild (parent.indexOf (p.state), parent.indexOf (target->state), &edit->getUndoManager());
+
+    edit->restartPlayback();
+    markDirty();
+}
+
+void Session::removeChainInsert (te::AudioTrack*, te::Plugin& p)
 {
     p.deleteFromParent();
     edit->restartPlayback();
     markDirty();
+}
+
+void Session::removeInsert (te::AudioTrack& t, te::Plugin& p)
+{
+    removeChainInsert (&t, p);
+}
+
+te::Plugin* Session::ensureSendPlugin (te::AudioTrack& t, int bus)
+{
+    getBusTrack (bus);
+
+    if (auto* existing = findSendPlugin (t, bus))
+        return existing;
+
+    if (auto p = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
+    {
+        if (auto* s = dynamic_cast<te::AuxSendPlugin*> (p.get()))
+        {
+            s->busNumber = bus;
+            s->setMute (false);
+            s->setGainDb (-40.0f);
+        }
+
+        t.pluginList.insertPlugin (p, -1, nullptr);
+        edit->restartPlayback();
+        return p.get();
+    }
+
+    return nullptr;
+}
+
+std::vector<Session::AutomationTarget> Session::getAutomationTargets (te::AudioTrack& t)
+{
+    std::vector<AutomationTarget> out;
+    const auto id = t.itemID;
+
+    out.push_back ({ "Volumen", [this, id] () -> te::AutomatableParameter::Ptr
+    {
+        auto* tt = findTrack (id);
+        return tt != nullptr && tt->getVolumePlugin() != nullptr ? tt->getVolumePlugin()->volParam : nullptr;
+    } });
+
+    out.push_back ({ "Paneo", [this, id] () -> te::AutomatableParameter::Ptr
+    {
+        auto* tt = findTrack (id);
+        return tt != nullptr && tt->getVolumePlugin() != nullptr ? tt->getVolumePlugin()->panParam : nullptr;
+    } });
+
+    for (int bus : { busReverb, busDelay })
+        out.push_back ({ bus == busReverb ? u8"Envío a reverb"_s : u8"Envío al eco"_s, [this, id, bus] () -> te::AutomatableParameter::Ptr
+        {
+            if (auto* tt = findTrack (id))
+                if (auto* send = dynamic_cast<te::AuxSendPlugin*> (ensureSendPlugin (*tt, bus)))
+                    return send->gain;
+
+            return nullptr;
+        } });
+
+    int n = 0;
+
+    for (auto* fx : getInserts (t))
+    {
+        ++n;
+        const auto* info = effectInfoFor (*fx);
+        const auto prefix = (info != nullptr ? info->label : fx->getName()) + " " + juce::String (n) + " · ";
+        te::Plugin::Ptr keep (fx);
+
+        for (auto* param : fx->getAutomatableParameters())
+        {
+            te::AutomatableParameter::Ptr pp (param);
+            out.push_back ({ prefix + param->getParameterName(), [keep, pp] () -> te::AutomatableParameter::Ptr { juce::ignoreUnused (keep); return pp; } });
+        }
+    }
+
+    return out;
+}
+
+int Session::getAutomationIndexFor (te::AudioTrack& t, te::Plugin& plugin, int paramIndex)
+{
+    int index = 4;      // volumen, paneo, envio a reverb, envio al eco
+
+    for (auto* fx : getInserts (t))
+    {
+        const int count = fx->getAutomatableParameters().size();
+
+        if (fx == &plugin)
+            return paramIndex >= 0 && paramIndex < count ? index + paramIndex : -1;
+
+        index += count;
+    }
+
+    return -1;
 }
 
 //==============================================================================

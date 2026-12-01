@@ -20,9 +20,10 @@ const EffectInfo* findEffect (const juce::String& id);
 /** Efectos de una pista: lo que hay en su lista de plugins que no es el instrumento,
     el volumen, el medidor ni los envíos. */
 std::vector<te::Plugin*> getInserts (te::AudioTrack&);
+std::vector<te::Plugin*> getInserts (te::PluginList&);
 const EffectInfo* effectInfoFor (te::Plugin&);
 
-constexpr int maxInserts = 4;
+constexpr int maxInserts = 16;
 constexpr int busReverb = 0;
 constexpr int busDelay = 1;
 } // namespace zapada

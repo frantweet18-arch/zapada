@@ -31,7 +31,8 @@ MainComponent::MainComponent (Session& s)
         showMessage (u8"Listo: las escenas están en la línea de tiempo. Podés grabar encima, mezclar y exportar."_s);
     };
 
-    session.onEditReplaced = [this] { needsRebuild = true; };
+    session.onEditClosing = [this] { proView.releaseEdit(); };
+    session.onEditReplaced = [this] { needsRebuild = true; editReplaced = true; };
     session.onTracksChanged = [this] { needsRebuild = true; };
     session.onMessage = [this] (const juce::String& m) { showMessage (m); };
     session.getKeyboards().onNewKeyboard = [this] (const KeyboardRecord& rec) { strip.pickInstrument (rec.id, true); };
@@ -45,6 +46,7 @@ MainComponent::MainComponent (Session& s)
 MainComponent::~MainComponent()
 {
     stopTimer();
+    session.onEditClosing = nullptr;
     session.onEditReplaced = nullptr;
     session.onTracksChanged = nullptr;
     session.onMessage = nullptr;
@@ -74,6 +76,13 @@ void MainComponent::setMode (AppMode m)
 void MainComponent::rebuildAll()
 {
     needsRebuild = false;
+
+    if (editReplaced)
+    {
+        editReplaced = false;
+        proView.resetForNewEdit();
+    }
+
     strip.rebuild();
     loopView.rebuild();
     proView.rebuild();

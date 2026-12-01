@@ -74,13 +74,13 @@ void EffectPanel::resized()
     }
 }
 
-void EffectPanel::show (Session& s, te::AudioTrack& track, te::Plugin& plugin)
+void EffectPanel::show (Session& s, const juce::String& ownerName, te::Plugin& plugin)
 {
     const auto* info = effectInfoFor (plugin);
     auto* panel = new EffectPanel (s, &plugin, info != nullptr ? info->label : plugin.getName(), info != nullptr ? info->help : juce::String());
 
     juce::DialogWindow::LaunchOptions o;
-    o.dialogTitle = (info != nullptr ? info->label : plugin.getName()) + u8" · "_s + track.getName();
+    o.dialogTitle = (info != nullptr ? info->label : plugin.getName()) + u8" · "_s + ownerName;
     o.dialogBackgroundColour = theme::background;
     o.content.setOwned (panel);
     o.escapeKeyTriggersCloseButton = true;
@@ -117,7 +117,7 @@ MixerStrip::MixerStrip (Session& s, te::EditItemID id)
     addAndMakeVisible (name);
     addAndMakeVisible (instrument);
 
-    for (int i = 0; i < maxInserts; ++i)
+    for (int i = 0; i < stripSlots; ++i)
     {
         inserts[i].setButtonText ("+ Efecto");
         inserts[i].onClick = [this, i] { insertClicked (i); };
@@ -205,7 +205,7 @@ void MixerStrip::refresh()
 
         const auto fx = getInserts (*t);
 
-        for (int i = 0; i < maxInserts; ++i)
+        for (int i = 0; i < stripSlots; ++i)
         {
             const bool used = i < (int) fx.size();
             const auto* info = used ? effectInfoFor (*fx[(size_t) i]) : nullptr;
@@ -244,7 +244,7 @@ void MixerStrip::insertClicked (int slot)
             if (tt == nullptr)
                 return;
 
-            if (r == 1)       EffectPanel::show (*sp, *tt, *p);
+            if (r == 1)       EffectPanel::show (*sp, tt->getName(), *p);
             else if (r == 2)  p->setEnabled (! p->isEnabled());
             else if (r == 3)  sp->removeInsert (*tt, *p);
         });
@@ -266,7 +266,7 @@ void MixerStrip::insertClicked (int slot)
 
         if (tt != nullptr && r >= 1 && r <= (int) list.size())
             if (auto* p = sp2->addInsert (*tt, list[(size_t) (r - 1)].id))
-                EffectPanel::show (*sp2, *tt, *p);
+                EffectPanel::show (*sp2, tt->getName(), *p);
     });
 }
 

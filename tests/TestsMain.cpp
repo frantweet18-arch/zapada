@@ -3,6 +3,7 @@
 #include "plugins/SfizzPlugin.h"
 #include "plugins/Sf2Plugin.h"
 #include "plugins/LimiterPlugin.h"
+#include "plugins/CustomEffects.h"
 #include "engine/BuiltInInstruments.h"
 #include "engine/Session.h"
 #include "engine/ZapadaEngine.h"
@@ -154,6 +155,13 @@ static juce::AudioBuffer<float> renderSf2Note (te::Engine& engine, const juce::F
     }
 
     return out;
+}
+
+// Al arrancar, el administrador de audio de Windows avisa un cambio de dispositivo a los ~3 s y Tracktion frena el
+// transporte una vez. Las pruebas en tiempo real esperan a que pase.
+static void waitForAudioToSettle()
+{
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (3800);
 }
 
 static void testSf2Instruments()
@@ -459,6 +467,7 @@ static void testLoopMode()
         return;
     }
 
+    waitForAudioToSettle();
     session.rewind();
     loop.launchScene (0);
     bool sawPlaying = false;
@@ -732,9 +741,251 @@ static void testHotplugStability()
     std::puts (line.toRawUTF8());
 }
 
+static float rmsBetween (const juce::File& wav, double from, double to)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (wav));
+
+    if (r == nullptr)
+        return -1.0f;
+
+    const auto a = (juce::int64) (from * r->sampleRate), n = (juce::int64) ((to - from) * r->sampleRate);
+    juce::AudioBuffer<float> b ((int) r->numChannels, (int) n);
+    r->read (&b, 0, (int) n, a, true, true);
+    return b.getRMSLevel (0, 0, (int) n);
+}
+
+static std::vector<juce::String> chainTypes (Session& session, te::AudioTrack* t)
+{
+    std::vector<juce::String> out;
+
+    for (auto* p : session.getChainInserts (t))
+        out.push_back (p->getPluginType());
+
+    return out;
+}
+
+// Cadena de efectos libre (orden, posicion, master) y curvas de automatizacion.
+static void testEffectChainAndAutomation()
+{
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("zapada-test-root6");
+    root.deleteRecursively();
+    Session::setRootFolderForTests (root);
+
+    auto enginePtr = createEngine();
+    auto& engine = *enginePtr;
+    Session session (engine);
+
+    auto* piano = session.addInstrumentTrack ("gm:16");
+    CHECK (piano != nullptr);
+
+    if (piano == nullptr)
+        return;
+
+    // acorde largo para poder medir el volumen en distintos momentos
+    auto clip = te::insertMIDIClip (*piano, "largo", tracktion::TimeRange (session.toTime (0.0), session.toTime (6.0)));
+    MidiCapture::fillClip (*clip, { { 60, 100, 0.0, 5.5 }, { 64, 100, 0.0, 5.5 }, { 67, 100, 0.0, 5.5 } }, 0.0, 0.0);
+
+    // --- cadena: [reverb, chorus, distorsion] y se mueve el chorus al principio
+    CHECK (session.addInsertAt (piano, "distortion", -1) != nullptr);
+    CHECK (session.addInsertAt (piano, "reverb", 0) != nullptr);
+    auto* chorus = session.addInsertAt (piano, "chorus", 1);
+    CHECK (chorus != nullptr);
+
+    auto types = chainTypes (session, piano);
+    CHECK (types.size() == 3);
+    CHECK (types[0] == te::ReverbPlugin::xmlTypeName && types[1] == te::ChorusPlugin::xmlTypeName && types[2] == DistortionPlugin::xmlTypeName);
+
+    session.moveInsert (piano, *chorus, 0);
+    types = chainTypes (session, piano);
+    CHECK (types[0] == te::ChorusPlugin::xmlTypeName && types[1] == te::ReverbPlugin::xmlTypeName && types[2] == DistortionPlugin::xmlTypeName);
+
+    session.moveInsert (piano, *chorus, 2);
+    types = chainTypes (session, piano);
+    CHECK (types[2] == te::ChorusPlugin::xmlTypeName && types[0] == te::ReverbPlugin::xmlTypeName);
+
+    // los 3 efectos propios + el master
+    CHECK (session.addInsertAt (piano, "tremolo", -1) != nullptr);
+    CHECK (session.addInsertAt (piano, "lofi", -1) != nullptr);
+    CHECK (session.addInsertAt (nullptr, "eq", -1) != nullptr);
+    CHECK (session.getChainInserts (nullptr).size() == 1);
+
+    // el limitador del master sigue siendo lo ultimo
+    {
+        auto& master = session.getChain (nullptr);
+        int eq = -1, lim = -1;
+
+        for (auto* p : master)
+        {
+            if (p->getPluginType() == te::EqualiserPlugin::xmlTypeName)  eq = master.indexOf (p);
+            if (p->getPluginType() == LimiterPlugin::xmlTypeName)        lim = master.indexOf (p);
+        }
+
+        CHECK (eq >= 0 && lim > eq);
+    }
+
+    // hasta el limite
+    while ((int) session.getChainInserts (piano).size() < maxInserts)
+    {
+        const auto before = session.getChainInserts (piano).size();
+        auto* added = session.addInsertAt (piano, "eq", -1);
+        CHECK (added != nullptr);
+        CHECK (session.getChainInserts (piano).size() == before + 1);
+
+        if (added == nullptr || session.getChainInserts (piano).size() != before + 1)
+            break;
+    }
+
+    CHECK (session.getChainInserts (piano).size() == (size_t) maxInserts);
+    CHECK (session.addInsertAt (piano, "eq", -1) == nullptr);
+
+    // se quitan todos menos el distorsion para medir cada cosa por separado
+    for (auto* p : session.getChainInserts (piano))
+        if (p->getPluginType() != DistortionPlugin::xmlTypeName)
+            session.removeChainInsert (piano, *p);
+
+    CHECK (session.getChainInserts (piano).size() == 1);
+
+    // --- el sonido sale con efectos propios
+    juce::String err;
+    auto fx = root.getChildFile ("efectos.wav");
+    CHECK (session.exportWav (fx, 16, err));
+    const float distRms = rmsBetween (fx, 0.5, 3.0);
+    std::puts (("con distorsion: rms " + juce::String (distRms, 4)).toRawUTF8());
+    CHECK (distRms > 0.01f);
+
+    // --- automatizacion: el volumen sube de casi nada a casi todo en 4 segundos
+    for (auto* p : session.getChainInserts (piano))
+        session.removeChainInsert (piano, *p);
+
+    auto flat = root.getChildFile ("plano.wav");
+    CHECK (session.exportWav (flat, 16, err));
+    const float flatEarly = rmsBetween (flat, 0.3, 0.9), flatLate = rmsBetween (flat, 3.6, 4.2);
+    CHECK (flatEarly > 0.01f && flatLate > 0.01f);
+    CHECK (std::abs (flatLate / flatEarly - 1.0f) < 0.6f);        // sin curva, parejo (el piano decae un poco)
+
+    auto targets = session.getAutomationTargets (*piano);
+    CHECK (targets.size() >= 4);
+    CHECK (targets[0].label == "Volumen");
+    auto vol = targets[0].resolve();
+    CHECK (vol != nullptr);
+
+    if (vol == nullptr)
+        return;
+
+    auto& curve = vol->getCurve();
+    auto* um = &session.getEdit().getUndoManager();
+    curve.addPoint (session.toTime (0.0), vol->valueRange.convertFrom0to1 (0.02f), 0.0f, um);
+    curve.addPoint (session.toTime (4.0), vol->valueRange.convertFrom0to1 (0.8f), 0.0f, um);
+    CHECK (curve.getNumPoints() == 2);
+    CHECK (vol->hasAutomationPoints());
+
+    auto auto1 = root.getChildFile ("automatizado.wav");
+    CHECK (session.exportWav (auto1, 16, err));
+    const float early = rmsBetween (auto1, 0.3, 0.9), late = rmsBetween (auto1, 3.6, 4.2);
+    std::puts (("automatizacion de volumen: principio " + juce::String (early, 4) + ", final " + juce::String (late, 4)).toRawUTF8());
+    CHECK (late > early * 4.0f);
+
+    // la curva se guarda con el proyecto (antes se sueltan las referencias, como hace la interfaz)
+    vol = nullptr;
+    clip = nullptr;
+    targets.clear();
+    session.saveProject();
+    const auto file = session.getProjectFile();
+    CHECK (session.openProject (file));
+    auto* again = session.getTracks().empty() ? nullptr : session.getTracks().front();
+    CHECK (again != nullptr);
+
+    if (again != nullptr)
+    {
+        auto t2 = session.getAutomationTargets (*again);
+        auto v2 = t2[0].resolve();
+        CHECK (v2 != nullptr && v2->getCurve().getNumPoints() == 2);
+    }
+}
+
+// Grabar audio directo en una celda del modo Loop (sin cortar lo que suena).
+static void testAudioLoopRecording()
+{
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("zapada-test-root7");
+    root.deleteRecursively();
+    Session::setRootFolderForTests (root);
+
+    auto enginePtr = createEngine();
+    auto& engine = *enginePtr;
+    Session session (engine);
+    LoopController loop (session);
+
+    auto* dev = engine.getDeviceManager().deviceManager.getCurrentAudioDevice();
+
+    if (dev == nullptr || ! session.hasAudioInput() || dev->getActiveInputChannels().isZero())
+    {
+        std::puts ("(se omite la grabacion de audio en celdas: no hay entradas de audio)");
+        return;
+    }
+
+    auto* mic = session.addAudioTrack (0);
+    CHECK (mic != nullptr);
+
+    if (mic == nullptr)
+        return;
+
+    session.onMessage = [] (const juce::String& m) { std::puts (("  mensaje: " + m).toRawUTF8()); };
+    session.setArmed (*mic, false);
+
+
+    waitForAudioToSettle();
+    loop.setBars (1);
+    loop.recordCell (*mic, 0);
+    CHECK (loop.isRecordingAny());
+
+    bool done = false;
+    const auto t0 = juce::Time::getMillisecondCounter();
+
+    while (juce::Time::getMillisecondCounter() - t0 < 14000 && ! done)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        done = ! loop.isRecordingAny() && loop.getCell (*mic, 0).clip != nullptr;
+    }
+
+    CHECK (done);
+
+    auto cell = loop.getCell (*mic, 0);
+    auto* wave = dynamic_cast<te::WaveAudioClip*> (cell.clip);
+    CHECK (wave != nullptr);
+
+    if (wave != nullptr)
+    {
+        const double len = wave->getPosition().getLength().inSeconds();
+        std::puts (("loop de audio grabado en la celda: " + juce::String (len, 2) + " s (un compas = 2.40 s)").toRawUTF8());
+        CHECK (len > 2.0 && len < 2.8);
+        CHECK (wave->getAudioFile().getFile().existsAsFile());
+    }
+
+    // no quedaron clips sueltos en la linea de tiempo de la pista
+    CHECK (mic->getClips().isEmpty());
+
+    // y la celda queda lanzada en bucle
+    bool playing = false;
+    const auto t1 = juce::Time::getMillisecondCounter();
+
+    while (juce::Time::getMillisecondCounter() - t1 < 6000 && ! playing)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        playing = loop.getCell (*mic, 0).playing;
+    }
+
+    CHECK (playing);
+    loop.stopAll();
+    session.stop();
+}
+
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    std::setvbuf (stdout, nullptr, _IONBF, 0);
 
     testKeyboardMatching();
     testRegistryPersistence();
@@ -746,8 +997,10 @@ int main (int argc, char** argv)
     testMidiCapture();
     testSessionExport();
     testLoopMode();
+    testEffectChainAndAutomation();
     testKeyboardFlow();
     testAudioRecording();
+    testAudioLoopRecording();
 
     if (argc > 1)
     {

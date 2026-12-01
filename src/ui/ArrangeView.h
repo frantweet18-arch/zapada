@@ -28,7 +28,7 @@ private:
     juce::Label nameLabel;
     juce::TextButton instrumentB;
     IconButton armB { IconButton::Icon::record, theme::record };
-    juce::TextButton muteB { "M" }, soloB { "S" }, monitorB { "Escuchar" };
+    juce::TextButton muteB { "M" }, soloB { "S" }, monitorB { "Escuchar" }, autoB { "Auto" };
     IconButton deleteB { IconButton::Icon::cross };
     juce::String feeder;
 };
@@ -63,6 +63,55 @@ private:
     te::AudioTrack* dragTrackNow = nullptr;
 };
 
+/** Encabezado de un carril de automatizacion: que parametro se dibuja. */
+class AutomationHeader : public juce::Component
+{
+public:
+    AutomationHeader (Session&, te::EditItemID trackId, ArrangeView& owner,
+                      const juce::StringArray& labels, int selected);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    Session& session;
+    te::EditItemID trackId;
+    ArrangeView& arrange;
+    juce::ComboBox target;
+    juce::TextButton clearB { "Borrar curva" }, closeB { "Cerrar" };
+    juce::Label title { {}, "Automatizar" };
+};
+
+/** Carril de automatizacion: una curva de puntos que mueve un parametro a lo largo de la cancion. */
+class AutomationLane : public juce::Component
+{
+public:
+    AutomationLane (Session&, te::EditItemID trackId, ArrangeView& owner, te::AutomatableParameter::Ptr, juce::Colour);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    void clearCurve();
+    te::EditItemID getTrackId() const noexcept   { return trackId; }
+
+private:
+    float yToValue (double y) const;
+    double valueToY (float value) const;
+    int pointAt (juce::Point<int>) const;
+    void pointMenu (int index);
+
+    Session& session;
+    te::EditItemID trackId;
+    ArrangeView& arrange;
+    te::AutomatableParameter::Ptr param;
+    juce::Colour colour;
+    int dragging = -1;
+};
+
 /** Regla con compases: clic = mover el cursor, arrastrar = marcar la zona de bucle. */
 class TimeRuler : public juce::Component
 {
@@ -91,6 +140,18 @@ public:
 
     /** Cambió la lista de pistas o su contenido. */
     void rebuild();
+
+    /** Abre (o cierra) el carril de automatizacion de una pista, con el parametro elegido. */
+    void showAutomation (te::EditItemID track, int targetIndex);
+    void hideAutomation (te::EditItemID track);
+    void toggleAutomation (te::EditItemID track);
+    bool isAutomationShown (te::EditItemID track) const;
+    void setAutomationTarget (te::EditItemID track, int targetIndex);
+    void clearAutomationState()   { autoRows.clear(); }
+    /** Suelta todo lo que se tiene del proyecto (antes de cerrarlo). */
+    void releaseEdit();
+    void clearAutomationCurve (te::EditItemID track);
+
     /** Playhead, botones, etc. (30 veces por segundo). */
     void refresh();
 
@@ -129,6 +190,7 @@ public:
     static constexpr int headerWidth = 244;
     static constexpr int rulerHeight = 30;
     static constexpr int rowHeight = 88;
+    static constexpr int automationHeight = 118;
 
 private:
     friend class ClipLane;
@@ -151,6 +213,13 @@ private:
     juce::Component rows;
     juce::OwnedArray<TrackHeader> headers;
     juce::OwnedArray<ClipLane> lanes;
+    juce::OwnedArray<AutomationHeader> autoHeaders;
+    juce::OwnedArray<AutomationLane> autoLanes;
+
+    struct AutoRow { te::EditItemID track; int targetIndex = 0; };
+    std::vector<AutoRow> autoRows;
+    struct RowPair { juce::Component* header; juce::Component* body; int height; };
+    std::vector<RowPair> rowPairs;
     juce::ScrollBar hScroll { false };
 
     juce::AudioFormatManager formats;

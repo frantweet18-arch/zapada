@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ArrangeView.h"
+#include "EffectsView.h"
 #include "engine/Text.h"
 #include "MixerView.h"
 #include "PianoRoll.h"
@@ -22,6 +23,11 @@ public:
     void editClip (te::MidiClip&);
     void addInstrument();
     void showTab (bool mixer);
+    void showEffects();
+    ArrangeView& getArrange()   { return arrange; }
+    EffectsView& getEffects()   { return effects; }
+    void resetForNewEdit();
+    void releaseEdit();
 
 private:
     void showPianoRoll (bool show);
@@ -29,10 +35,11 @@ private:
     Session& session;
     ArrangeView arrange;
     MixerView mixer;
+    EffectsView effects;
     PianoRoll pianoRoll;
-    bool mixerShown = false, pianoShown = false;
+    bool mixerShown = false, effectsShown = false, pianoShown = false;
 
-    juce::TextButton tracksTab { "Pistas" }, mixerTab { "Mezclador" };
+    juce::TextButton tracksTab { "Pistas" }, mixerTab { "Mezclador" }, effectsTab { "Efectos" };
     juce::TextButton addInstrumentB { "+ Instrumento" }, addDrumsB { u8"+ Batería"_s },
                      addMicB { u8"+ Micrófono"_s }, addGuitarB { "+ Guitarra" };
     juce::Label hint;

@@ -5,9 +5,9 @@
 namespace zapada
 {
 ProView::ProView (Session& s)
-    : session (s), arrange (s), mixer (s), pianoRoll (s)
+    : session (s), arrange (s), mixer (s), effects (s), pianoRoll (s)
 {
-    for (auto* b : { &tracksTab, &mixerTab })
+    for (auto* b : { &tracksTab, &mixerTab, &effectsTab })
     {
         b->setClickingTogglesState (true);
         b->setRadioGroupId (11);
@@ -17,6 +17,7 @@ ProView::ProView (Session& s)
     tracksTab.setToggleState (true, juce::dontSendNotification);
     tracksTab.onClick = [this] { showTab (false); };
     mixerTab.onClick  = [this] { showTab (true); };
+    effectsTab.onClick = [this] { showEffects(); };
 
     addAndMakeVisible (addInstrumentB);
     addAndMakeVisible (addDrumsB);
@@ -40,6 +41,19 @@ ProView::ProView (Session& s)
 
     addAndMakeVisible (arrange);
     addChildComponent (mixer);
+    addChildComponent (effects);
+
+    effects.onAutomate = [this] (te::AudioTrack& t, te::Plugin& p, int paramIndex)
+    {
+        const int idx = session.getAutomationIndexFor (t, p, paramIndex);
+
+        if (idx >= 0)
+        {
+            tracksTab.setToggleState (true, juce::dontSendNotification);
+            showTab (false);
+            arrange.showAutomation (t.itemID, idx);
+        }
+    };
     addChildComponent (pianoRoll);
 
     arrange.onEditMidiClip = [this] (te::MidiClip& c) { editClip (c); };
@@ -72,16 +86,50 @@ void ProView::addInstrument()
 void ProView::showTab (bool showMixer)
 {
     mixerShown = showMixer;
+    effectsShown = false;
     arrange.setVisible (! showMixer);
     mixer.setVisible (showMixer);
+    effects.setVisible (false);
     pianoRoll.setVisible (pianoShown && ! showMixer);
+    tracksTab.setToggleState (! showMixer, juce::dontSendNotification);
+    mixerTab.setToggleState (showMixer, juce::dontSendNotification);
+    effectsTab.setToggleState (false, juce::dontSendNotification);
     resized();
+}
+
+void ProView::showEffects()
+{
+    mixerShown = false;
+    effectsShown = true;
+    arrange.setVisible (false);
+    mixer.setVisible (false);
+    effects.setVisible (true);
+    pianoRoll.setVisible (false);
+    effects.rebuild();
+    tracksTab.setToggleState (false, juce::dontSendNotification);
+    mixerTab.setToggleState (false, juce::dontSendNotification);
+    effectsTab.setToggleState (true, juce::dontSendNotification);
+    resized();
+}
+
+void ProView::releaseEdit()
+{
+    pianoRoll.setClip (nullptr);
+    arrange.releaseEdit();
+    mixer.releaseEdit();
+    effects.releaseEdit();
+}
+
+void ProView::resetForNewEdit()
+{
+    arrange.clearAutomationState();
+    effects.select ({});
 }
 
 void ProView::showPianoRoll (bool show)
 {
     pianoShown = show;
-    pianoRoll.setVisible (show && ! mixerShown);
+    pianoRoll.setVisible (show && ! mixerShown && ! effectsShown);
     resized();
 }
 
@@ -95,6 +143,7 @@ void ProView::rebuild()
 {
     arrange.rebuild();
     mixer.rebuild();
+    effects.rebuild();
     pianoRoll.setClip (nullptr);
     showPianoRoll (false);
 }
@@ -103,6 +152,8 @@ void ProView::refresh()
 {
     if (mixerShown)
         mixer.refresh();
+    else if (effectsShown)
+        effects.refresh();
     else
         arrange.refresh();
 
@@ -118,7 +169,9 @@ void ProView::resized()
     tracksTab.setBounds (bar.removeFromLeft (84));
     bar.removeFromLeft (4);
     mixerTab.setBounds (bar.removeFromLeft (104));
-    bar.removeFromLeft (20);
+    bar.removeFromLeft (4);
+    effectsTab.setBounds (bar.removeFromLeft (90));
+    bar.removeFromLeft (16);
 
     for (auto* b : { &addInstrumentB, &addDrumsB, &addMicB, &addGuitarB })
     {
@@ -128,10 +181,11 @@ void ProView::resized()
 
     hint.setBounds (bar);
 
-    if (pianoShown && ! mixerShown)
+    if (pianoShown && ! mixerShown && ! effectsShown)
         pianoRoll.setBounds (r.removeFromBottom (juce::jmin (330, r.getHeight() / 2)));
 
     arrange.setBounds (r);
     mixer.setBounds (r);
+    effects.setBounds (r);
 }
 } // namespace zapada

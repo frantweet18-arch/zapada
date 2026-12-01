@@ -4,9 +4,9 @@ Un DAW simple para tocar enseguida: abrís la app, enchufás tus teclados MIDI y
 
 - **Varios teclados a la vez**, cada uno con su instrumento, asignados solos al conectarlos y recordados para siempre.
 - **128 instrumentos General MIDI y 10 baterías** incluidos (GeneralUser GS), más cualquier banco `.sf2` que quieras sumar.
-- **Grabación de micrófono y guitarra** con la Behringer UMC22 (o cualquier interfaz de audio).
-- **Modo Loop**: grilla de escenas para armar un tema en minutos, grabando loops con el teclado.
-- **Modo Pro**: pistas, línea de tiempo, piano roll, mezclador con efectos y exportación a WAV.
+- **Grabación de micrófono y guitarra** con la Behringer UMC22 (o cualquier interfaz de audio), en la línea de tiempo o directo en las celdas del modo Loop.
+- **Modo Loop**: grilla de escenas para armar un tema en minutos, grabando loops con el teclado o con el micrófono.
+- **Modo Pro**: pistas, línea de tiempo, piano roll, mezclador, **cadena de efectos libre** y **curvas de automatización**, y exportación a WAV.
 
 ## Instalar en macOS Catalina (10.15, Intel)
 
@@ -32,13 +32,16 @@ Enchufá un teclado y aparece su tarjeta arriba. Un clic en el nombre del instru
 ### Modo Loop
 - Cada fila es una pista y cada columna una escena. Tocá una celda vacía para **grabar un loop**: arranca en el próximo compás, graba 1, 2, 4 u 8 compases y queda sonando en bucle.
 - Tocá una celda con loop para lanzarlo o pararlo (siempre al comienzo del compás). Tocá **Escena N** para lanzar toda la columna.
+- En las filas de audio (micrófono o guitarra), «Grabar audio acá» graba un compás exacto sin cortar lo que está sonando.
 - Clic derecho en una celda: ritmo con pasos (para baterías), importar un loop de audio, copiar a otra escena, borrar.
 - **Pasar a canción** copia las escenas a la línea de tiempo del modo Pro.
 
 ### Modo Pro
 - Línea de tiempo: mover, alargar, dividir (`S`), duplicar y borrar clips; arrastrar archivos de audio; zona de bucle arrastrando en la regla.
 - Piano roll: doble clic en un clip MIDI. Agregar, mover, alargar y borrar notas; fuerza de cada nota.
-- Mezclador: volumen, paneo, silenciar y solo, 4 efectos por pista (reverb, eco, chorus, compresor, ecualizador, phaser, filtro, cambio de tono), envíos de reverb y eco, medidores y limitador en el master.
+- Mezclador: volumen, paneo, silenciar y solo, envíos de reverb y eco, medidores y limitador en el master.
+- **Pestaña Efectos**: la cadena de efectos de cada pista (y del master), con los efectos que quieras en el orden que quieras. «+» agrega un efecto en ese lugar y «<» «>» los mueven. Hay reverb, eco, chorus, compresor, ecualizador, phaser, filtro, cambio de tono, distorsión, trémolo y lo-fi.
+- **Automatización**: el botón «Auto» de cada pista abre un carril donde dibujás una curva para el volumen, el paneo, los envíos o cualquier parámetro de cualquier efecto. Clic agrega un punto, arrastrar lo mueve, clic derecho lo borra o curva el tramo.
 - Grabar (`R`): lo que tocás va a las pistas armadas; las pistas de audio graban la entrada 1 (micrófono) o la 2 (guitarra).
 - Proyecto ▸ Exportar a WAV (24 bits).
 

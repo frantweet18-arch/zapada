@@ -103,6 +103,32 @@ int main (int argc, char** argv)
         main.getProView().showTab (true);
         pump (400);
         save (main, outDir.getChildFile ("04-pro-mezclador.png"));
+
+        // cadena de efectos libre
+        session.addInsertAt (piano, "distortion", -1);
+        session.addInsertAt (piano, "tremolo", 0);
+        session.addInsertAt (piano, "lofi", -1);
+        session.addInsertAt (nullptr, "eq", -1);
+        main.getProView().showEffects();
+        main.getProView().getEffects().select (piano->itemID);
+        pump (400);
+        save (main, outDir.getChildFile ("07-pro-efectos.png"));
+
+        // curva de automatizacion del volumen del piano
+        main.getProView().showTab (false);
+        {
+            auto targets = session.getAutomationTargets (*piano);
+            auto vol = targets[0].resolve();
+            auto& curve = vol->getCurve();
+            auto* um = &session.getEdit().getUndoManager();
+            curve.addPoint (session.toTime (0.0), vol->valueRange.convertFrom0to1 (0.1f), 0.0f, um);
+            curve.addPoint (session.toTime (4.0), vol->valueRange.convertFrom0to1 (0.9f), 0.6f, um);
+            curve.addPoint (session.toTime (8.0), vol->valueRange.convertFrom0to1 (0.5f), 0.0f, um);
+            curve.addPoint (session.toTime (12.0), vol->valueRange.convertFrom0to1 (0.8f), -0.6f, um);
+            main.getProView().getArrange().showAutomation (piano->itemID, 0);
+        }
+        pump (500);
+        save (main, outDir.getChildFile ("08-pro-automatizacion.png"));
     }
 
     {

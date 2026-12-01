@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AudioLoopRecorder.h"
 #include "Session.h"
 
 namespace zapada
@@ -37,10 +38,11 @@ public:
     void recordCell (te::AudioTrack&, int scene);
     void cancelRecording();
     bool isRecordingAny() const noexcept    { return rec.active; }
+    AudioLoopRecorder& getAudioRecorder()   { return *recorder; }
 
     void clearCell (te::AudioTrack&, int scene);
     void copyCell (te::AudioTrack&, int fromScene, int toScene);
-    bool importAudio (te::AudioTrack&, int scene, const juce::File&);
+    bool importAudio (te::AudioTrack&, int scene, const juce::File&, double lengthSeconds = 0.0, double offsetSeconds = 0.0);
 
     /** El clip MIDI de la celda; lo crea vacío si no hay (para el secuenciador de pasos). */
     te::MidiClip* ensureMidiClip (te::AudioTrack&, int scene, int numBars);
@@ -54,11 +56,13 @@ public:
 private:
     void timerCallback() override;
     void finishRecording();
+    void finishAudioRecording();
     te::ClipSlot* getSlot (te::AudioTrack&, int scene);
     void launchClip (te::Clip&);
     void stopClip (te::Clip&);
 
     Session& session;
+    std::unique_ptr<AudioLoopRecorder> recorder;
     int bars = 2;
 
     struct Recording
@@ -69,6 +73,7 @@ private:
         double startSeconds = 0.0;
         double endSeconds = 0.0;
         int numBars = 2;
+        bool audio = false;                 // grabando audio (por la entrada) en vez de MIDI
     } rec;
 };
 } // namespace zapada

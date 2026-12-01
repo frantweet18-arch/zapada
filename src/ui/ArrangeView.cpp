@@ -1,6 +1,7 @@
 #include "ArrangeView.h"
 #include "engine/Text.h"
 #include "InstrumentPicker.h"
+#include <algorithm>
 #include <cmath>
 
 namespace zapada
@@ -83,6 +84,11 @@ TrackHeader::TrackHeader (Session& s, te::EditItemID id, ArrangeView& a)
     monitorB.setTooltip (u8"Escucharte mientras grabás. Si la interfaz tiene DIRECT MONITOR prendido, dejalo apagado para no oírte doble."_s);
     monitorB.onClick = [this] { if (auto* t = track()) session.setMonitoring (*t, monitorB.getToggleState()); };
     addAndMakeVisible (monitorB);
+
+    autoB.setClickingTogglesState (true);
+    autoB.setTooltip (u8"Dibujar una curva de automatización: volumen, paneo, envíos o cualquier parámetro de un efecto"_s);
+    autoB.onClick = [this] { arrange.toggleAutomation (trackId); };
+    addAndMakeVisible (autoB);
 
     deleteB.onClick = [this]
     {
@@ -171,6 +177,7 @@ void TrackHeader::refresh()
     soloB.setToggleState (t->isSolo (false), juce::dontSendNotification);
     monitorB.setToggleState (session.isMonitoring (*t), juce::dontSendNotification);
     monitorB.setVisible (kind == TrackKind::audio);
+    autoB.setToggleState (arrange.isAutomationShown (trackId), juce::dontSendNotification);
     deleteB.setVisible (kind != TrackKind::keyboard);
     instrumentB.setEnabled (kind != TrackKind::audio);
 
@@ -225,6 +232,7 @@ void TrackHeader::resized()
     row.removeFromLeft (4);
     soloB.setBounds (row.removeFromLeft (30));
     row.removeFromLeft (6);
+    autoB.setBounds (row.removeFromRight (46));
     monitorB.setBounds (row.removeFromLeft (80));
 }
 
@@ -670,6 +678,9 @@ void ArrangeView::repaintLanes()
     for (auto* l : lanes)
         l->repaint();
 
+    for (auto* l : autoLanes)
+        l->repaint();
+
     ruler.repaint();
 }
 
@@ -681,6 +692,9 @@ void ArrangeView::rebuild()
 
     headers.clear();
     lanes.clear();
+    autoHeaders.clear();
+    autoLanes.clear();
+    rowPairs.clear();
 
     for (auto* t : session.getTracks())
     {
@@ -688,6 +702,28 @@ void ArrangeView::rebuild()
         lanes.add (new ClipLane (session, t->itemID, *this));
         rows.addAndMakeVisible (headers.getLast());
         rows.addAndMakeVisible (lanes.getLast());
+        rowPairs.push_back ({ headers.getLast(), lanes.getLast(), rowHeight });
+
+        auto it = std::find_if (autoRows.begin(), autoRows.end(), [&] (const AutoRow& r) { return r.track == t->itemID; });
+
+        if (it == autoRows.end())
+            continue;
+
+        auto targets = session.getAutomationTargets (*t);
+        juce::StringArray labels;
+
+        for (auto& tg : targets)
+            labels.add (tg.label);
+
+        it->targetIndex = juce::jlimit (0, (int) targets.size() - 1, it->targetIndex);
+        auto param = targets[(size_t) it->targetIndex].resolve();
+        const auto colour = t->getColour().getAlpha() == 0 ? theme::accent : t->getColour().withAlpha (1.0f);
+
+        autoHeaders.add (new AutomationHeader (session, t->itemID, *this, labels, it->targetIndex));
+        autoLanes.add (new AutomationLane (session, t->itemID, *this, param, colour));
+        rows.addAndMakeVisible (autoHeaders.getLast());
+        rows.addAndMakeVisible (autoLanes.getLast());
+        rowPairs.push_back ({ autoHeaders.getLast(), autoLanes.getLast(), automationHeight });
     }
 
     layoutRows();
@@ -695,15 +731,81 @@ void ArrangeView::rebuild()
     repaint();
 }
 
+void ArrangeView::releaseEdit()
+{
+    selected = nullptr;
+    autoRows.clear();
+    autoLanes.clear();
+    autoHeaders.clear();
+    lanes.clear();
+    headers.clear();
+    rowPairs.clear();
+}
+
+void ArrangeView::clearAutomationCurve (te::EditItemID track)
+{
+    for (auto* l : autoLanes)
+        if (l->getTrackId() == track)
+            l->clearCurve();
+}
+
+bool ArrangeView::isAutomationShown (te::EditItemID track) const
+{
+    return std::any_of (autoRows.begin(), autoRows.end(), [&] (const AutoRow& r) { return r.track == track; });
+}
+
+void ArrangeView::showAutomation (te::EditItemID track, int targetIndex)
+{
+    bool found = false;
+
+    for (auto& r : autoRows)
+        if (r.track == track)
+        {
+            r.targetIndex = targetIndex;
+            found = true;
+        }
+
+    if (! found)
+        autoRows.push_back ({ track, targetIndex });
+
+    juce::MessageManager::callAsync ([this] { rebuild(); });
+}
+
+void ArrangeView::hideAutomation (te::EditItemID track)
+{
+    autoRows.erase (std::remove_if (autoRows.begin(), autoRows.end(), [&] (const AutoRow& r) { return r.track == track; }), autoRows.end());
+    juce::MessageManager::callAsync ([this] { rebuild(); });
+}
+
+void ArrangeView::toggleAutomation (te::EditItemID track)
+{
+    if (isAutomationShown (track))
+        hideAutomation (track);
+    else
+        showAutomation (track, 0);
+}
+
+void ArrangeView::setAutomationTarget (te::EditItemID track, int targetIndex)
+{
+    showAutomation (track, targetIndex);
+}
+
 void ArrangeView::layoutRows()
 {
     const int w = std::max (200, viewport.getMaximumVisibleWidth());
-    rows.setSize (w, std::max (viewport.getHeight(), headers.size() * rowHeight + 8));
+    int total = 0;
 
-    for (int i = 0; i < headers.size(); ++i)
+    for (auto& rp : rowPairs)
+        total += rp.height;
+
+    rows.setSize (w, std::max (viewport.getHeight(), total + 8));
+    int y = 0;
+
+    for (auto& rp : rowPairs)
     {
-        headers[i]->setBounds (0, i * rowHeight, headerWidth, rowHeight);
-        lanes[i]->setBounds (headerWidth, i * rowHeight, w - headerWidth, rowHeight);
+        rp.header->setBounds (0, y, headerWidth, rp.height);
+        rp.body->setBounds (headerWidth, y, w - headerWidth, rp.height);
+        y += rp.height;
     }
 }
 
@@ -715,8 +817,12 @@ int ArrangeView::laneIndexAtY (int y) const
 te::AudioTrack* ArrangeView::trackAtScreenY (int screenY) const
 {
     const auto local = rows.getLocalPoint (nullptr, juce::Point<int> (0, screenY));
-    const int idx = local.y / rowHeight;
-    return idx >= 0 && idx < lanes.size() ? session.findTrack (lanes[idx]->getTrackId()) : nullptr;
+
+    for (auto* l : lanes)
+        if (local.y >= l->getY() && local.y < l->getBottom())
+            return session.findTrack (l->getTrackId());
+
+    return nullptr;
 }
 
 void ArrangeView::updateScrollBar()

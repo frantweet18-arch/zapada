@@ -50,6 +50,7 @@ private:
     juce::uint32 messageUntil = 0;
     int tick = 0;
     bool needsRebuild = false;
+    bool editReplaced = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

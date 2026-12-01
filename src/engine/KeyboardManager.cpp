@@ -437,10 +437,15 @@ void KeyboardManager::route (Connection& c, const juce::MidiMessage& m)
             double t = 0.0;
             const double latency = getOutputLatency ? getOutputLatency() : 0.0;
 
-            // el sello de tiempo de JUCE está en segundos de la misma hora real que usa el plugin
-            if (plugin->getTimelineTimeFor (m.getTimeStamp() > 0.0 ? m.getTimeStamp()
-                                                                   : juce::Time::getMillisecondCounterHiRes() * 0.001,
-                                            latency, t))
+            // el sello de tiempo de JUCE está en segundos de la misma hora real que usa el plugin;
+            // si viene en otra escala (o vacío) se usa la hora de llegada
+            const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+            double stamp = m.getTimeStamp();
+
+            if (stamp <= 0.0 || std::abs (stamp - now) > 0.25)
+                stamp = now;
+
+            if (plugin->getTimelineTimeFor (stamp, latency, t))
                 editSeconds = t;
         }
 
