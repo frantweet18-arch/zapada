@@ -1,0 +1,164 @@
+#pragma once
+
+#include "AudioSetup.h"
+#include "BuiltInInstruments.h"
+#include "Effects.h"
+#include "KeyboardManager.h"
+#include "MidiCapture.h"
+#include "TrackKinds.h"
+#include <functional>
+#include <memory>
+
+namespace zapada
+{
+constexpr int numScenes = 8;
+
+/** Todo lo que no es pantalla: el proyecto abierto, el transporte, las pistas, la mezcla y la grabación. */
+class Session : private juce::Timer
+{
+public:
+    explicit Session (te::Engine&);
+    ~Session() override;
+
+    te::Engine& getEngine() noexcept                { return engine; }
+    te::Edit& getEdit() noexcept                    { return *edit; }
+    BuiltInInstruments& getInstruments() noexcept   { return instruments; }
+    KeyboardManager& getKeyboards() noexcept        { return keyboards; }
+
+    /** Se abrió otro proyecto: la interfaz tiene que rearmarse entera. */
+    std::function<void()> onEditReplaced;
+    /** Se agregó, borró o cambió de lugar una pista (o cambió quién toca dónde). */
+    std::function<void()> onTracksChanged;
+    /** Cambió el estado del transporte (reproducir, parar, grabar). */
+    std::function<void()> onTransportChanged;
+    /** Algo falló y el usuario tiene que enterarse. */
+    std::function<void (const juce::String&)> onMessage;
+
+    LatencyMode getLatency() const noexcept           { return latencyMode; }
+    void setLatency (LatencyMode);
+
+    //==============================================================================
+    // Proyectos
+    /** Para los tests: manda todos los archivos de la app a otra carpeta. */
+    static void setRootFolderForTests (const juce::File&);
+    static juce::File getAppDataFolder();
+    static juce::File getProjectsFolder();
+    juce::File getProjectFile() const                 { return projectFile; }
+    juce::String getProjectName() const               { return projectFile.getFileNameWithoutExtension(); }
+    juce::Array<juce::File> listProjects() const;
+
+    void newProject();
+    bool openProject (const juce::File& tracktionEditFile);
+    bool saveProject();
+    bool saveProjectAs (const juce::String& newName);
+    bool exportWav (const juce::File& destination, int bitDepth, juce::String& error);
+
+    //==============================================================================
+    // Transporte
+    void play();
+    void stop();
+    void togglePlay()                                 { isPlaying() ? stop() : play(); }
+    void toggleRecord();
+    void rewind();
+    bool isPlaying() const;
+    bool isRecording() const                          { return recording; }
+    double getPositionSeconds() const;
+    void setPositionSeconds (double);
+
+    double getTempo() const;
+    void setTempo (double bpm);
+    bool isMetronomeOn() const;
+    void setMetronome (bool);
+    bool isCountInOn() const;
+    void setCountIn (bool);
+    bool isLooping() const;
+    void setLooping (bool);
+    void setLoopRangeSeconds (double start, double end);
+    double getBarSeconds() const;
+    double quantiseBarFloor (double seconds) const;
+    double quantiseBarCeil (double seconds) const;
+
+    /** Cuántos pulsos se alinean las notas grabadas (0 = sin cuantizar; 0.25 = semicorcheas). */
+    void setRecordQuantise (double beats)             { recordQuantise = beats; }
+    double getRecordQuantise() const                  { return recordQuantise; }
+
+    //==============================================================================
+    // Pistas
+    /** Las pistas que ve el usuario (sin los buses internos de reverb y eco). */
+    std::vector<te::AudioTrack*> getTracks() const;
+    te::AudioTrack* findTrack (te::EditItemID) const;
+
+    te::AudioTrack* addAudioTrack (int inputIndex);               // 0 = micrófono, 1 = guitarra
+    te::AudioTrack* addInstrumentTrack (const juce::String& instrumentId);
+    void removeTrack (te::AudioTrack&);
+    void renameTrack (te::AudioTrack&, const juce::String&);
+
+    juce::String getTrackInstrumentId (te::AudioTrack&) const;
+    juce::String getTrackInstrumentLabel (te::AudioTrack&) const;
+    void setTrackInstrument (te::AudioTrack&, const juce::String& instrumentId);
+
+    bool isArmed (te::AudioTrack&) const;
+    void setArmed (te::AudioTrack&, bool);
+    bool isMonitoring (te::AudioTrack&) const;
+    void setMonitoring (te::AudioTrack&, bool);
+    bool hasAudioInput() const;
+
+    /** Este teclado pasa a tocar y grabar en esta pista. */
+    void routeKeyboardTo (const juce::String& recordId, te::AudioTrack&);
+
+    //==============================================================================
+    // Mezcla
+    float getVolume (te::AudioTrack&) const;                      // posición del fader 0..1
+    void setVolume (te::AudioTrack&, float);
+    float getPan (te::AudioTrack&) const;                         // -1..1
+    void setPan (te::AudioTrack&, float);
+    float getSend (te::AudioTrack&, int bus) const;               // 0..1
+    void setSend (te::AudioTrack&, int bus, float level);
+    te::LevelMeterPlugin* getMasterMeter();
+    float getMasterVolume() const;
+    void setMasterVolume (float);
+
+    te::Plugin* addInsert (te::AudioTrack&, const juce::String& effectId);
+    void removeInsert (te::AudioTrack&, te::Plugin&);
+
+    //==============================================================================
+    // Grabación de MIDI por escenas (modo Loop) y utilidades de clips
+    MidiCapture& getCapture() noexcept                { return capture; }
+    tracktion::TimePosition toTime (double seconds) const    { return tracktion::TimePosition::fromSeconds (seconds); }
+
+    void markDirty()                                  { dirty = true; }
+
+private:
+    void timerCallback() override;
+    void closeEdit();
+    void setupEdit();
+    void startRecording();
+    void finishRecording();
+    void armAudioInputs();
+    void ensureMasterLimiter();
+    te::AudioTrack* createTrackSlot (const juce::String& name);
+    te::AudioTrack* getBusTrack (int bus);
+    te::Plugin* findSendPlugin (te::AudioTrack&, int bus) const;
+    void handleKnob (const juce::String& recordId, int knob, float value);
+    double outputLatencySeconds() const;
+    void loadSettings();
+    void saveSettings();
+
+    te::Engine& engine;
+    BuiltInInstruments instruments;
+    KeyboardManager keyboards;
+    MidiCapture capture;
+
+    std::unique_ptr<te::Edit> edit;
+    juce::File projectFile;
+    bool recording = false;
+    bool dirty = false;
+    double recordStartSeconds = 0.0;
+    double recordQuantise = 0.0;
+    int autosaveCounter = 0;
+    int takeCounter = 1;
+    LatencyMode latencyMode = LatencyMode::normal;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
+};
+} // namespace zapada

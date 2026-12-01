@@ -2,6 +2,12 @@
 
 namespace zapada
 {
+juce::StringArray KeyboardRecord::defaultFavourites()
+{
+    return { "piano", "epiano", "gm:16", "gm:24", "bass", "gm:48", "gm:56", "gm:65",
+             "synth", "pad", "gm:11", "gm:73", "gm:25", "gm:32", "gm:52", "gm:19" };
+}
+
 KeyboardRegistry::Resolution KeyboardRegistry::resolve (const juce::String& identifier,
                                                         const juce::String& name,
                                                         const std::set<juce::String>& inUse)
@@ -26,6 +32,7 @@ KeyboardRegistry::Resolution KeyboardRegistry::resolve (const juce::String& iden
     r->identifier = identifier;
     r->name = name;
     r->colourIndex = (int) records.size();
+    r->favourites = KeyboardRecord::defaultFavourites();
     auto* raw = r.get();
     records.push_back (std::move (r));
     return { raw, true };
@@ -46,6 +53,24 @@ void KeyboardRegistry::setInstrument (const juce::String& id, const juce::String
         r->instrumentId = instrumentId;
 }
 
+void KeyboardRegistry::setDrumKit (const juce::String& id, const juce::String& kitId)
+{
+    if (auto* r = findById (id))
+        r->drumKitId = kitId;
+}
+
+void KeyboardRegistry::setFavourite (const juce::String& id, int slot, const juce::String& instrumentId)
+{
+    if (auto* r = findById (id))
+        if (slot >= 0 && slot < 16)
+        {
+            while (r->favourites.size() < 16)
+                r->favourites.add ("piano");
+
+            r->favourites.set (slot, instrumentId);
+        }
+}
+
 juce::String KeyboardRegistry::toJson() const
 {
     juce::Array<juce::var> list;
@@ -58,6 +83,10 @@ juce::String KeyboardRegistry::toJson() const
         o->setProperty ("name", r->name);
         o->setProperty ("instrument", r->instrumentId);
         o->setProperty ("colour", r->colourIndex);
+        o->setProperty ("drumKit", r->drumKitId);
+        juce::Array<juce::var> favs;
+        for (auto& f : r->favourites) favs.add (f);
+        o->setProperty ("favourites", favs);
         list.add (juce::var (o));
     }
 
@@ -85,6 +114,14 @@ bool KeyboardRegistry::fromJson (const juce::String& text)
         r->name = v["name"].toString();
         r->instrumentId = v["instrument"].toString();
         r->colourIndex = (int) v["colour"];
+        r->drumKitId = v["drumKit"].toString().isNotEmpty() ? v["drumKit"].toString() : "drums";
+
+        if (auto* favs = v["favourites"].getArray())
+            for (auto& f : *favs)
+                r->favourites.add (f.toString());
+
+        if (r->favourites.size() != 16)
+            r->favourites = KeyboardRecord::defaultFavourites();
 
         if (r->id.isEmpty())
             r->id = juce::Uuid().toString();

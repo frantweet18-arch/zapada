@@ -1,189 +1,295 @@
 #include "MainComponent.h"
-#include "ZapadaLookAndFeel.h"
-#include "engine/Diagnostics.h"
+#include "engine/Text.h"
+#include "SettingsDialog.h"
 
 namespace zapada
 {
-static juce::File getAppDataFolder()
+MainComponent::MainComponent (Session& s)
+    : session (s), loop (s), bar (s), strip (s), loopView (s, loop), proView (s)
 {
-    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Zapada");
-}
+    setWantsKeyboardFocus (true);
 
-MainComponent::MainComponent (te::Engine& e)
-    : engine (e)
-{
-    // proyecto de trabajo (en la etapa 0 es uno solo; los proyectos con nombre vienen después)
-    auto editFile = getAppDataFolder().getChildFile ("proyecto-actual.tracktionedit");
-    editFile.getParentDirectory().createDirectory();
+    addAndMakeVisible (bar);
+    addAndMakeVisible (strip);
+    addAndMakeVisible (loopView);
+    addChildComponent (proView);
+    addAndMakeVisible (status);
 
-    edit = editFile.existsAsFile() ? te::loadEditFromFile (engine, editFile)
-                                   : te::createEmptyEdit (engine, editFile);
-    edit->editFileRetriever = [editFile] { return editFile; };
-    edit->playInStopEnabled = true;
+    status.setColour (juce::Label::textColourId, theme::dim);
+    status.setFont (juce::FontOptions (12.5f));
 
-    instruments = std::make_unique<BuiltInInstruments> (engine);
+    bar.onModeChanged = [this] (AppMode m) { setMode (m); };
+    bar.onProjectMenu = [this] { showProjectMenu(); };
+    bar.onSettings = [this] { SettingsDialog::show (session); };
+    bar.onStopPressed = [this] { loop.stopAll(); };
 
-    AudioSetup::apply (engine, latency);
-
-    keyboards = std::make_unique<KeyboardManager> (engine, *edit, *instruments,
-                                                   getAppDataFolder().getChildFile ("teclados.json"));
-    keyboards->onChanged = [this] { rebuildCards(); };
-    keyboards->onNewKeyboard = [this] (const KeyboardRecord& rec) { askInstrumentFor (rec.id, true); };
-
-    title.setFont (juce::FontOptions (30.0f, juce::Font::bold));
-    audioStatus.setFont (juce::FontOptions (14.0f));
-    audioStatus.setJustificationType (juce::Justification::centredRight);
-    emptyHint.setFont (juce::FontOptions (20.0f));
-    emptyHint.setJustificationType (juce::Justification::centred);
-    emptyHint.setColour (juce::Label::textColourId, juce::Colours::grey);
-
-    devicesBox.setMultiLine (true);
-    devicesBox.setReadOnly (true);
-    devicesBox.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain));
-
-    for (auto* b : { &lowLatency, &normalLatency, &safeLatency })
+    loopView.onSongCreated = [this]
     {
-        b->setClickingTogglesState (true);
-        b->setRadioGroupId (1);
-        addAndMakeVisible (b);
-    }
+        proView.rebuild();
+        bar.setMode (AppMode::pro, false);
+        setMode (AppMode::pro);
+        showMessage (u8"Listo: las escenas están en la línea de tiempo. Podés grabar encima, mezclar y exportar."_s);
+    };
 
-    normalLatency.setToggleState (true, juce::dontSendNotification);
-    lowLatency.onClick    = [this] { setLatency (LatencyMode::low); };
-    normalLatency.onClick = [this] { setLatency (LatencyMode::normal); };
-    safeLatency.onClick   = [this] { setLatency (LatencyMode::safe); };
+    session.onEditReplaced = [this] { needsRebuild = true; };
+    session.onTracksChanged = [this] { needsRebuild = true; };
+    session.onMessage = [this] (const juce::String& m) { showMessage (m); };
+    session.getKeyboards().onNewKeyboard = [this] (const KeyboardRecord& rec) { strip.pickInstrument (rec.id, true); };
+    loop.onChanged = [this] { loopView.repaint(); };
 
-    addAndMakeVisible (title);
-    addAndMakeVisible (audioStatus);
-    addAndMakeVisible (emptyHint);
-    addAndMakeVisible (devicesBox);
-
-    rebuildCards();
-    refreshStatus();
-    startTimer (1500);
-    setSize (900, 560);
+    setMode (AppMode::loop);
+    setSize (1240, 780);
+    startTimerHz (30);
 }
 
 MainComponent::~MainComponent()
 {
     stopTimer();
-    keyboards.reset();
+    session.onEditReplaced = nullptr;
+    session.onTracksChanged = nullptr;
+    session.onMessage = nullptr;
+    session.getKeyboards().onNewKeyboard = nullptr;
+}
 
-    if (edit != nullptr)
-        te::EditFileOperations (*edit).save (true, true, false);
+void MainComponent::showMessage (const juce::String& m)
+{
+    message = m;
+    messageUntil = juce::Time::getMillisecondCounter() + 7000;
+    status.setText (message, juce::dontSendNotification);
+    status.setColour (juce::Label::textColourId, theme::warn);
+}
+
+void MainComponent::setMode (AppMode m)
+{
+    bar.setMode (m, false);
+    loopView.setVisible (m == AppMode::loop);
+    proView.setVisible (m == AppMode::pro);
+
+    if (m == AppMode::pro)
+        proView.rebuild();
+
+    resized();
+}
+
+void MainComponent::rebuildAll()
+{
+    needsRebuild = false;
+    strip.rebuild();
+    loopView.rebuild();
+    proView.rebuild();
+}
+
+void MainComponent::timerCallback()
+{
+    if (needsRebuild)
+        rebuildAll();
+
+    bar.refresh();
+
+    if (getMode() == AppMode::pro)
+        proView.refresh();
+    else
+        loopView.refresh();
+
+    const auto now = juce::Time::getMillisecondCounter();
+
+    if (message.isNotEmpty() && now > messageUntil)
+    {
+        message = {};
+        status.setColour (juce::Label::textColourId, theme::dim);
+    }
+
+    if (message.isEmpty() && ++tick % 30 == 0)
+    {
+        auto text = AudioSetup::describeCurrentDevice (session.getEngine());
+
+        if (session.isRecording())
+            text = u8"Grabando…   "_s + text;
+
+        if (status.getText() != text)
+            status.setText (text, juce::dontSendNotification);
+    }
 }
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId));
+    g.fillAll (theme::background);
 }
 
 void MainComponent::resized()
 {
-    auto r = getLocalBounds().reduced (16);
+    auto r = getLocalBounds();
+    bar.setBounds (r.removeFromTop (58));
+    status.setBounds (r.removeFromBottom (24).reduced (12, 0));
+    strip.setBounds (r.removeFromTop (100).reduced (8, 6));
+    loopView.setBounds (r);
+    proView.setBounds (r);
+}
 
-    auto top = r.removeFromTop (44);
-    title.setBounds (top.removeFromLeft (200));
-    audioStatus.setBounds (top);
+bool MainComponent::keyPressed (const juce::KeyPress& k)
+{
+    const auto mods = k.getModifiers();
 
-    auto bar = r.removeFromTop (44).reduced (0, 4);
-    bar.removeFromLeft (4);
-    lowLatency.setBounds (bar.removeFromLeft (150));
-    bar.removeFromLeft (6);
-    normalLatency.setBounds (bar.removeFromLeft (110));
-    bar.removeFromLeft (6);
-    safeLatency.setBounds (bar.removeFromLeft (110));
-
-    r.removeFromTop (8);
-    devicesBox.setBounds (r.removeFromBottom (150));
-    r.removeFromBottom (8);
-
-    emptyHint.setBounds (r);
-
-    const int cardW = 260, cardH = 130;
-    int x = r.getX(), y = r.getY();
-
-    for (auto* c : cards)
+    if (k == juce::KeyPress::spaceKey)
     {
-        if (x + cardW > r.getRight())
+        session.togglePlay();
+        return true;
+    }
+
+    if (k.getKeyCode() == 'R' && ! mods.isAnyModifierKeyDown())
+    {
+        session.toggleRecord();
+        return true;
+    }
+
+    if (mods.isCommandDown() && k.getKeyCode() == 'S')
+    {
+        session.saveProject();
+        showMessage ("Proyecto guardado.");
+        return true;
+    }
+
+    if (mods.isCommandDown() && k.getKeyCode() == 'Z')
+    {
+        if (mods.isShiftDown())
+            session.getEdit().getUndoManager().redo();
+        else
+            session.getEdit().getUndoManager().undo();
+
+        needsRebuild = true;
+        return true;
+    }
+
+    return false;
+}
+
+//==============================================================================
+void MainComponent::askProjectName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)> done)
+{
+    auto* w = new juce::AlertWindow (title, "Nombre del proyecto:", juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", initial);
+    w->addButton ("Aceptar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([w, done] (int r)
+    {
+        if (r == 1)
+            done (w->getTextEditorContents ("name"));
+    }), true);
+}
+
+void MainComponent::showProjectMenu()
+{
+    juce::PopupMenu recent;
+    const auto projects = session.listProjects();
+
+    for (int i = 0; i < projects.size() && i < 20; ++i)
+        recent.addItem (1000 + i, projects[i].getFileNameWithoutExtension());
+
+    juce::PopupMenu m;
+    m.addItem (1, "Proyecto nuevo");
+    m.addSubMenu ("Abrir proyecto", recent, projects.size() > 0);
+    m.addItem (2, "Guardar                    Cmd/Ctrl+S");
+    m.addItem (3, u8"Guardar como…"_s);
+    m.addSeparator();
+    m.addItem (4, u8"Exportar a WAV…"_s);
+    m.addItem (5, u8"Importar audio en una pista nueva…"_s);
+    m.addSeparator();
+    m.addItem (6, "Deshacer                   Cmd/Ctrl+Z");
+    m.addItem (7, "Rehacer                    Cmd/Ctrl+Shift+Z");
+    m.addSeparator();
+    m.addItem (8, "Abrir la carpeta de proyectos");
+    m.addItem (9, u8"Créditos y licencias"_s);
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bar), [this, projects] (int r)
+    {
+        if (r == 1)
         {
-            x = r.getX();
-            y += cardH;
+            loop.stopAll();
+            session.saveProject();
+            session.newProject();
         }
-
-        c->setBounds (x, y, cardW, cardH);
-        x += cardW;
-    }
-}
-
-void MainComponent::rebuildCards()
-{
-    cards.clear();
-
-    for (auto& k : keyboards->getConnected())
-    {
-        const auto* rec = keyboards->getRecord (k.recordId);
-
-        if (rec == nullptr)
-            continue;
-
-        const auto* info = instruments->find (rec->instrumentId);
-        auto* card = cards.add (new KeyboardCard (k.name, info != nullptr ? info->label : "Piano", rec->colourIndex));
-        const auto id = k.recordId;
-        card->onClick = [this, id] { askInstrumentFor (id, false); };
-        addAndMakeVisible (card);
-    }
-
-    emptyHint.setVisible (cards.isEmpty());
-    resized();
-    repaint();
-}
-
-void MainComponent::askInstrumentFor (const juce::String& recordId, bool isNewKeyboard)
-{
-    const auto* rec = keyboards->getRecord (recordId);
-
-    if (rec == nullptr)
-        return;
-
-    const auto text = isNewKeyboard ? "¿Qué querés tocar con " + rec->name + "?"
-                                    : "Instrumento para " + rec->name;
-
-    auto* alert = new juce::AlertWindow (isNewKeyboard ? "Teclado nuevo" : "Cambiar instrumento", text,
-                                         juce::MessageBoxIconType::NoIcon);
-
-    int i = 1;
-
-    for (auto& inst : instruments->getAll())
-        alert->addButton (inst.label, i++);
-
-    alert->enterModalState (true,
-        juce::ModalCallbackFunction::create ([this, recordId] (int result)
+        else if (r >= 1000 && r - 1000 < projects.size())
         {
-            const auto& all = instruments->getAll();
-
-            // si cierran la ventana sin elegir, queda el piano que ya se asignó
-            if (result >= 1 && result <= (int) all.size())
-                keyboards->setInstrument (recordId, all[(size_t) result - 1].id);
-        }),
-        true);
+            loop.stopAll();
+            session.saveProject();
+            session.openProject (projects[r - 1000]);
+        }
+        else if (r == 2)  { session.saveProject(); showMessage ("Proyecto guardado."); }
+        else if (r == 3)
+        {
+            askProjectName ("Guardar como", session.getProjectName(), [this] (juce::String name)
+            {
+                if (session.saveProjectAs (name))
+                    showMessage (u8"Guardado como «"_s + session.getProjectName() + u8"»."_s);
+            });
+        }
+        else if (r == 4)  exportWav();
+        else if (r == 5)  importAudio();
+        else if (r == 6)  { session.getEdit().getUndoManager().undo(); needsRebuild = true; }
+        else if (r == 7)  { session.getEdit().getUndoManager().redo(); needsRebuild = true; }
+        else if (r == 8)  { Session::getProjectsFolder().createDirectory(); Session::getProjectsFolder().revealToUser(); }
+        else if (r == 9)  SettingsDialog::show (session, SettingsDialog::credits);
+    });
 }
 
-void MainComponent::setLatency (LatencyMode m)
+void MainComponent::exportWav()
 {
-    latency = m;
-    AudioSetup::apply (engine, m);
-    edit->restartPlayback();
-    refreshStatus();
+    auto chooser = std::make_shared<juce::FileChooser> ("Exportar a WAV",
+                                                         Session::getProjectsFolder().getChildFile (session.getProjectName() + ".wav"),
+                                                         "*.wav");
+
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, chooser] (const juce::FileChooser& fc)
+                          {
+                              auto f = fc.getResult();
+
+                              if (f == juce::File())
+                                  return;
+
+                              if (! f.hasFileExtension ("wav"))
+                                  f = f.withFileExtension ("wav");
+
+                              showMessage (u8"Exportando…"_s);
+                              juce::String error;
+
+                              if (session.exportWav (f, 24, error))
+                                  showMessage ("Exportado: " + f.getFullPathName());
+                              else
+                                  showMessage (error);
+                          });
 }
 
-void MainComponent::refreshStatus()
+void MainComponent::importAudio()
 {
-    audioStatus.setText (AudioSetup::describeCurrentDevice (engine), juce::dontSendNotification);
+    auto chooser = std::make_shared<juce::FileChooser> (u8"Elegí un archivo de audio"_s, juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
 
-    const auto text = describeDevices (engine);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this, chooser] (const juce::FileChooser& fc)
+                          {
+                              auto f = fc.getResult();
 
-    if (devicesBox.getText() != text)
-        devicesBox.setText (text, false);
+                              if (! f.existsAsFile())
+                                  return;
+
+                              te::AudioFile af (session.getEngine(), f);
+
+                              if (af.getLength() <= 0.0)
+                              {
+                                  showMessage ("No se pudo leer ese archivo de audio.");
+                                  return;
+                              }
+
+                              if (auto* t = session.addAudioTrack (0))
+                              {
+                                  t->setName (f.getFileNameWithoutExtension());
+                                  te::insertWaveClip (*t, f.getFileNameWithoutExtension(), f,
+                                                      te::ClipPosition { { session.toTime (0.0), tracktion::TimeDuration::fromSeconds (af.getLength()) } },
+                                                      te::DeleteExistingClips::no);
+                                  session.markDirty();
+                                  needsRebuild = true;
+                                  setMode (AppMode::pro);
+                              }
+                          });
 }
 } // namespace zapada

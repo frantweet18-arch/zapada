@@ -13,7 +13,7 @@ if(APPLE)
     endif()
 endif()
 
-project(Zapada VERSION 0.1.0 LANGUAGES C CXX)
+project(Zapada VERSION 0.2.0 LANGUAGES C CXX)
 
 # Runtime estático de MSVC en todas las dependencias (igual que los demos de Tracktion).
 if(MSVC)
@@ -42,11 +42,50 @@ target_sources(zapada_core PRIVATE
     src/engine/BuiltInInstruments.h
     src/engine/Diagnostics.cpp
     src/engine/Diagnostics.h
+    src/engine/GmCatalog.h
+    src/engine/TrackKinds.h
+    src/engine/Effects.cpp
+    src/engine/Effects.h
+    src/engine/MidiCapture.cpp
+    src/engine/MidiCapture.h
+    src/engine/LoopController.cpp
+    src/engine/LoopController.h
+    src/engine/ZapadaEngine.h
+    src/engine/Session.cpp
+    src/engine/Session.h
     src/plugins/SfizzPlugin.cpp
-    src/plugins/SfizzPlugin.h)
+    src/plugins/SfizzPlugin.h
+    src/plugins/Sf2Plugin.cpp
+    src/plugins/Sf2Plugin.h
+    src/plugins/LimiterPlugin.cpp
+    src/plugins/LimiterPlugin.h
+    src/ui/ArrangeView.cpp
+    src/ui/ArrangeView.h
+    src/ui/KeyboardCard.cpp
+    src/ui/KeyboardCard.h
+    src/ui/InstrumentPicker.cpp
+    src/ui/InstrumentPicker.h
+    src/ui/LoopView.cpp
+    src/ui/LoopView.h
+    src/ui/MainComponent.cpp
+    src/ui/MainComponent.h
+    src/ui/MixerView.cpp
+    src/ui/MixerView.h
+    src/ui/PianoRoll.cpp
+    src/ui/PianoRoll.h
+    src/ui/ProView.cpp
+    src/ui/ProView.h
+    src/ui/SettingsDialog.cpp
+    src/ui/SettingsDialog.h
+    src/ui/TransportBar.cpp
+    src/ui/TransportBar.h
+    src/ui/Widgets.h
+    src/ui/ZapadaLookAndFeel.h)
 
-target_include_directories(zapada_core PUBLIC src)
+target_include_directories(zapada_core PUBLIC src third_party)
 target_compile_features(zapada_core PUBLIC cxx_std_20)
+# los textos del código van en UTF-8 (tildes, ñ, ¿...)
+target_compile_options(zapada_core PUBLIC "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 set_target_properties(zapada_core PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 
 target_compile_definitions(zapada_core PUBLIC
@@ -73,6 +112,26 @@ target_link_libraries(zapada_core
     PRIVATE
         juce::juce_recommended_config_flags)
 
+
+# ------------------------------------------------------------------------------
+# Banco de instrumentos General MIDI (GeneralUser GS, licencia libre; ver
+# resources/GeneralUser-GS-LICENSE.txt). Se baja una vez, verificado por SHA-256.
+# ------------------------------------------------------------------------------
+set(ZAPADA_SF2 "${CMAKE_BINARY_DIR}/GeneralUser-GS.sf2")
+if(NOT EXISTS "${ZAPADA_SF2}")
+    if(EXISTS "${CMAKE_SOURCE_DIR}/resources/dl/GeneralUser-GS.sf2")
+        file(COPY "${CMAKE_SOURCE_DIR}/resources/dl/GeneralUser-GS.sf2" DESTINATION "${CMAKE_BINARY_DIR}")
+    else()
+        file(DOWNLOAD
+            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2"
+            "${ZAPADA_SF2}"
+            EXPECTED_HASH SHA256=9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe
+            SHOW_PROGRESS TLS_VERIFY ON)
+    endif()
+endif()
+set(ZAPADA_SF2_LICENSE "${CMAKE_SOURCE_DIR}/resources/GeneralUser-GS-LICENSE.txt")
+target_compile_definitions(zapada_core PUBLIC ZAPADA_SF2_PATH="${ZAPADA_SF2}")
+
 # ------------------------------------------------------------------------------
 # La app
 # ------------------------------------------------------------------------------
@@ -89,12 +148,17 @@ juce_add_gui_app(Zapada
     HARDENED_RUNTIME_ENABLED FALSE)
 
 target_sources(Zapada PRIVATE
-    src/Main.cpp
-    src/ui/ZapadaLookAndFeel.h
-    src/ui/MainComponent.cpp
-    src/ui/MainComponent.h
-    src/ui/KeyboardCard.cpp
-    src/ui/KeyboardCard.h)
+    src/Main.cpp)
+
+# El banco va dentro de la app: Contents/Resources en macOS, carpeta "resources" al lado del exe en Windows.
+if(APPLE)
+    target_sources(Zapada PRIVATE "${ZAPADA_SF2}" "${ZAPADA_SF2_LICENSE}")
+    set_source_files_properties("${ZAPADA_SF2}" "${ZAPADA_SF2_LICENSE}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+else()
+    add_custom_command(TARGET Zapada POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Zapada>/resources"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ZAPADA_SF2}" "${ZAPADA_SF2_LICENSE}" "$<TARGET_FILE_DIR:Zapada>/resources")
+endif()
 
 target_compile_features(Zapada PRIVATE cxx_std_20)
 set_target_properties(Zapada PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -103,6 +167,15 @@ target_link_libraries(Zapada PRIVATE
     zapada_core
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags)
+
+# ------------------------------------------------------------------------------
+# Capturas de pantalla de la interfaz con datos de ejemplo (para revisar el diseño)
+# ------------------------------------------------------------------------------
+juce_add_console_app(ZapadaUiShots PRODUCT_NAME "ZapadaUiShots")
+target_sources(ZapadaUiShots PRIVATE tests/UiShots.cpp)
+target_compile_features(ZapadaUiShots PRIVATE cxx_std_20)
+set_target_properties(ZapadaUiShots PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON EXCLUDE_FROM_ALL ON)
+target_link_libraries(ZapadaUiShots PRIVATE zapada_core juce::juce_recommended_config_flags)
 
 # ------------------------------------------------------------------------------
 # Tests (consola, sin ventana)

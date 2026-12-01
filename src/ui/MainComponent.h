@@ -1,43 +1,55 @@
 #pragma once
 
 #include "KeyboardCard.h"
-#include "engine/AudioSetup.h"
-#include "engine/BuiltInInstruments.h"
-#include "engine/KeyboardManager.h"
+#include "LoopView.h"
+#include "ProView.h"
+#include "TransportBar.h"
+#include "engine/LoopController.h"
 #include <memory>
 
 namespace zapada
 {
-/** Pantalla principal de la etapa 0: teclados conectados, estado del audio y latencia. */
+/** La ventana de Zapada: barra de transporte, teclados conectados y el modo Loop o Pro. */
 class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    explicit MainComponent (te::Engine&);
+    explicit MainComponent (Session&);
     ~MainComponent() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    void setMode (AppMode);
+    AppMode getMode() const    { return bar.getMode(); }
+    void showMessage (const juce::String&);
+
+    // para las pruebas de pantalla
+    LoopView& getLoopView()    { return loopView; }
+    ProView& getProView()      { return proView; }
+    KeyboardStrip& getStrip()  { return strip; }
 
 private:
-    void rebuildCards();
-    void askInstrumentFor (const juce::String& recordId, bool isNewKeyboard);
-    void setLatency (LatencyMode);
-    void refreshStatus();
-    void timerCallback() override   { refreshStatus(); }
+    void timerCallback() override;
+    void rebuildAll();
+    void showProjectMenu();
+    void askProjectName (const juce::String& title, const juce::String& initial, std::function<void (juce::String)>);
+    void exportWav();
+    void importAudio();
 
-    te::Engine& engine;
-    std::unique_ptr<te::Edit> edit;
-    std::unique_ptr<BuiltInInstruments> instruments;
-    std::unique_ptr<KeyboardManager> keyboards;
+    Session& session;
+    LoopController loop;
+    TransportBar bar;
+    KeyboardStrip strip;
+    LoopView loopView;
+    ProView proView;
 
-    juce::Label title { {}, "Zapada" };
-    juce::Label audioStatus;
-    juce::TextButton lowLatency { "Latencia baja" }, normalLatency { "Normal" }, safeLatency { "Segura" };
-    juce::Label emptyHint { {}, "Enchufá un teclado MIDI y listo: se asigna solo." };
-    juce::TextEditor devicesBox;
-    juce::OwnedArray<KeyboardCard> cards;
-    LatencyMode latency = LatencyMode::normal;
+    juce::Label status;
+    juce::String message;
+    juce::uint32 messageUntil = 0;
+    int tick = 0;
+    bool needsRebuild = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

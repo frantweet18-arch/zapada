@@ -1,27 +1,71 @@
 #pragma once
 
-#include <juce_gui_basics/juce_gui_basics.h>
+#include "engine/Session.h"
+#include "engine/Text.h"
+#include "ZapadaLookAndFeel.h"
 #include <functional>
 
 namespace zapada
 {
-/** Tarjeta de un teclado conectado: nombre, instrumento y color. Un clic abre el selector. */
+/** Tarjeta de un teclado conectado: su nombre, el instrumento que toca, los pads y una luz
+    que se prende al tocar. Un clic en el instrumento abre el selector. */
 class KeyboardCard : public juce::Component
 {
 public:
-    KeyboardCard (juce::String keyboardName, juce::String instrumentLabel, int colourIndex);
+    KeyboardCard (Session&, juce::String recordId);
 
-    void setInstrumentLabel (const juce::String&);
-    std::function<void()> onClick;
+    const juce::String& getRecordId() const noexcept    { return recordId; }
+
+    /** Se llama 30 veces por segundo: actualiza textos y la luz. */
+    void refresh();
+
+    std::function<void()> onInstrument;     // clic en el instrumento
+    std::function<void()> onDrums;          // clic en la batería de los pads
+    std::function<void (juce::Point<int>)> onMenu;     // clic derecho o en "···"
 
     void paint (juce::Graphics&) override;
+    void resized() override;
     void mouseUp (const juce::MouseEvent&) override;
-    void mouseEnter (const juce::MouseEvent&) override  { hover = true;  repaint(); }
-    void mouseExit  (const juce::MouseEvent&) override  { hover = false; repaint(); }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override   { hover = 0; repaint(); }
 
 private:
-    juce::String name, instrument;
-    int colourIndex;
-    bool hover = false;
+    juce::Rectangle<int> instrumentArea() const;
+    juce::Rectangle<int> drumsArea() const;
+    juce::Rectangle<int> menuArea() const;
+
+    Session& session;
+    juce::String recordId;
+    juce::String name, instrument, drums, target;
+    int colourIndex = 0;
+    float activity = 0.0f;
+    int hover = 0;      // 1 instrumento, 2 pads, 3 menú
+};
+
+/** Fila de tarjetas con todos los teclados conectados. */
+class KeyboardStrip : public juce::Component,
+                      private juce::Timer
+{
+public:
+    explicit KeyboardStrip (Session&);
+    ~KeyboardStrip() override;
+
+    /** Se enchufó o desenchufó algo, o cambió una asignación. */
+    void rebuild();
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+    /** Abre el selector de instrumentos para un teclado. */
+    void pickInstrument (const juce::String& recordId, bool isNewKeyboard);
+
+private:
+    void timerCallback() override;
+    void pickDrums (const juce::String& recordId);
+    void showMenu (const juce::String& recordId);
+    void editFavourites (const juce::String& recordId);
+
+    Session& session;
+    juce::OwnedArray<KeyboardCard> cards;
+    juce::Label hint { {}, u8"Enchufá un teclado MIDI y listo: se asigna solo."_s };
 };
 } // namespace zapada
