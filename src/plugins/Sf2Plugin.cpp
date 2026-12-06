@@ -18,7 +18,7 @@ tsf* getMasterFont (const juce::File& file)
     static std::map<juce::String, tsf*> masters;
     const auto key = file.getFullPathName();
 
-    if (auto it = masters.find (key); it != masters.end())
+    if (auto it = masters.find (key); it != masters.end() && it->second != nullptr)
         return it->second;
 
     tsf* font = nullptr;
@@ -31,13 +31,16 @@ tsf* getMasterFont (const juce::File& file)
             font = tsf_load_memory (data.getData(), (int) data.getSize());
     }
 
-    masters[key] = font;
+    // si no se pudo, no se recuerda el fallo: puede aparecer después (por ejemplo, al copiar la app)
+    if (font != nullptr)
+        masters[key] = font;
+
     return font;
 }
 } // namespace
 
 Sf2Plugin::Sf2Plugin (te::PluginCreationInfo info)
-    : te::Plugin (info)
+    : LiveSynthPlugin (info)
 {
     sf2Path.referTo (state, "sf2Path", getUndoManager());
     bankNumber.referTo (state, "bank", getUndoManager(), 0);
@@ -58,11 +61,6 @@ Sf2Plugin::~Sf2Plugin()
     }
 }
 
-te::Plugin::BusLayout Sf2Plugin::getBusses() const
-{
-    return BusLayout::singleStereoInOut();
-}
-
 int Sf2Plugin::getPresetCount() const
 {
     return synth != nullptr ? tsf_get_presetcount (synth) : 0;
@@ -70,11 +68,14 @@ int Sf2Plugin::getPresetCount() const
 
 bool Sf2Plugin::openAndApply()
 {
-    const juce::File file (sf2Path.get());
+    const auto file = fromPortablePath (sf2Path.get());
     auto* master = getMasterFont (file);
 
     if (master == nullptr)
+    {
+        loaded = false;
         return false;
+    }
 
     const juce::ScopedLock sl (lock);
 
@@ -86,7 +87,7 @@ bool Sf2Plugin::openAndApply()
             return false;
 
         tsf_set_max_voices (synth, 64);
-        tsf_set_output (synth, TSF_STEREO_UNWEAVED, juce::roundToInt (sampleRate), -9.0f);
+        tsf_set_output (synth, TSF_STEREO_INTERLEAVED, juce::roundToInt (sampleRate), -9.0f);
     }
 
     tsf_note_off_all (synth);
@@ -107,160 +108,70 @@ bool Sf2Plugin::openAndApply()
 
 bool Sf2Plugin::setSound (const juce::File& sf2, int bank, int program)
 {
-    sf2Path = sf2.getFullPathName();
+    sf2Path = toPortablePath (sf2);
     bankNumber = bank;
     programNumber = program;
     return openAndApply();
 }
 
-void Sf2Plugin::initialise (const te::PluginInitialisationInfo& info)
+void Sf2Plugin::prepareVoices (double sr, int block)
 {
-    {
-        const juce::ScopedLock sl (lock);
-        sampleRate = info.sampleRate;
-        blockSize = juce::jmax (64, info.blockSizeSamples);
-        scratch.calloc ((size_t) blockSize * 2);
-
-        if (synth != nullptr)
-            tsf_set_output (synth, TSF_STEREO_UNWEAVED, juce::roundToInt (sampleRate), -9.0f);
-    }
-
-    if (sf2Path.get().isNotEmpty() && ! loaded.load())
-        openAndApply();
-}
-
-void Sf2Plugin::deinitialise()
-{
-    const juce::ScopedLock sl (lock);
+    interleaved.calloc ((size_t) block * 2);
+    interleavedSize = block;
 
     if (synth != nullptr)
-        tsf_note_off_all (synth);
+        tsf_set_output (synth, TSF_STEREO_INTERLEAVED, juce::roundToInt (sr), -9.0f);
+
+    if (synth == nullptr && sf2Path.get().isNotEmpty())
+    {
+        // se carga afuera del lock (openAndApply lo toma)
+        const juce::ScopedUnlock su (lock);
+        openAndApply();
+    }
 }
 
 void Sf2Plugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
-    te::copyPropertiesToCachedValues (v, sf2Path, bankNumber, programNumber);
+    te::copyPropertiesToCachedValues (v, sf2Path, bankNumber, programNumber, brightness);
 
     if (sf2Path.get().isNotEmpty())
         openAndApply();
 }
 
-void Sf2Plugin::pushLiveMidi (const juce::MidiMessage& m)
+void Sf2Plugin::allSoundOff()
 {
-    const int n = m.getRawDataSize();
+    if (synth != nullptr)
+        tsf_channel_sounds_off_all (synth, 0);
+}
 
-    if (n < 1 || n > 3)
+void Sf2Plugin::handleMidi (const juce::MidiMessage& m)
+{
+    if (synth == nullptr)
         return;
 
-    int start1, size1, start2, size2;
-    liveFifo.prepareToWrite (1, start1, size1, start2, size2);
-
-    if (size1 > 0)
-    {
-        auto& r = liveBuffer[start1];
-        r.size = (juce::uint8) n;
-        std::memcpy (r.bytes, m.getRawData(), (size_t) n);
-        liveFifo.finishedWrite (1);
-    }
-}
-
-bool Sf2Plugin::getTimelineTimeFor (double wallSeconds, double outputLatencySeconds, double& editSeconds) const
-{
-    if (! clockPlaying.load())
-        return false;
-
-    const double w = clockWall.load();
-
-    if (juce::Time::getMillisecondCounterHiRes() * 0.001 - w > 0.5)    // el audio no corre
-        return false;
-
-    editSeconds = clockEdit.load() + (wallSeconds - w) - outputLatencySeconds;
-    return true;
-}
-
-void Sf2Plugin::handleMessage (const juce::MidiMessage& m)
-{
     if (m.isNoteOn())                   tsf_channel_note_on (synth, 0, m.getNoteNumber(), m.getFloatVelocity());
     else if (m.isNoteOff())             tsf_channel_note_off (synth, 0, m.getNoteNumber());
-    else if (m.isController())          tsf_channel_midi_control (synth, 0, m.getControllerNumber(), m.getControllerValue());
-    else if (m.isPitchWheel())          tsf_channel_set_pitchwheel (synth, 0, m.getPitchWheelValue());
     else if (m.isAllSoundOff())         tsf_channel_sounds_off_all (synth, 0);
     else if (m.isAllNotesOff())         tsf_channel_note_off_all (synth, 0);
+    else if (m.isController())          tsf_channel_midi_control (synth, 0, m.getControllerNumber(), m.getControllerValue());
+    else if (m.isPitchWheel())          tsf_channel_set_pitchwheel (synth, 0, m.getPitchWheelValue());
 }
 
-void Sf2Plugin::renderSegment (juce::AudioBuffer<float>& dest, int destStart, int count)
+void Sf2Plugin::renderVoices (float* left, float* right, int count)
 {
-    if (count <= 0)
-        return;
-
-    tsf_render_float (synth, scratch.get(), count, 0);
-
-    // salida "unweaved": primero todo el canal izquierdo y después todo el derecho
-    if (dest.getNumChannels() >= 1)
-        dest.copyFrom (0, destStart, scratch.get(), count);
-
-    if (dest.getNumChannels() >= 2)
-        dest.copyFrom (1, destStart, scratch.get() + count, count);
-}
-
-void Sf2Plugin::applyToBuffer (const te::PluginRenderContext& fc)
-{
-    if (fc.destBuffer == nullptr)
-        return;
-
-    const juce::ScopedLock sl (lock);
-
-    clockPlaying = fc.isPlaying && ! fc.isRendering;
-
-    if (clockPlaying.load())
+    if (synth == nullptr || count > interleavedSize)
     {
-        clockWall = juce::Time::getMillisecondCounterHiRes() * 0.001;
-        clockEdit = fc.editTime.getStart().inSeconds();
+        juce::FloatVectorOperations::clear (left, count);
+        juce::FloatVectorOperations::clear (right, count);
+        return;
     }
 
-    const int numSamples = fc.bufferNumSamples;
-    auto& dest = *fc.destBuffer;
+    tsf_render_float (synth, interleaved.get(), count, 0);
 
-    for (int ch = 0; ch < dest.getNumChannels(); ++ch)
-        dest.clear (ch, fc.bufferStartSample, numSamples);
-
-    if (synth == nullptr || ! loaded.load() || numSamples <= 0 || numSamples > blockSize)
-        return;
-
-    // lo que se está tocando en vivo entra al principio del bloque
+    for (int i = 0; i < count; ++i)
     {
-        int start1, size1, start2, size2;
-        liveFifo.prepareToRead (liveFifo.getNumReady(), start1, size1, start2, size2);
-
-        auto drain = [this] (int start, int count)
-        {
-            for (int i = start; i < start + count; ++i)
-                handleMessage (juce::MidiMessage (liveBuffer[i].bytes, liveBuffer[i].size, 0.0));
-        };
-
-        drain (start1, size1);
-        drain (start2, size2);
-        liveFifo.finishedRead (size1 + size2);
+        left[i]  = interleaved[i * 2];
+        right[i] = interleaved[i * 2 + 1];
     }
-
-    int pos = 0;
-
-    if (fc.bufferForMidiMessages != nullptr)
-    {
-        if (fc.bufferForMidiMessages->isAllNotesOff)
-            tsf_channel_sounds_off_all (synth, 0);
-
-        for (auto& m : *fc.bufferForMidiMessages)
-        {
-            const int at = juce::jlimit (pos, numSamples, juce::roundToInt (m.getTimeStamp() * sampleRate));
-
-            renderSegment (dest, fc.bufferStartSample + pos, at - pos);
-            pos = at;
-
-            handleMessage (m);
-        }
-    }
-
-    renderSegment (dest, fc.bufferStartSample + pos, numSamples - pos);
 }
 } // namespace zapada

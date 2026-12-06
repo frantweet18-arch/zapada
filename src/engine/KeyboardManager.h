@@ -7,7 +7,34 @@
 
 namespace zapada
 {
-class Sf2Plugin;
+class LiveSynthPlugin;
+
+/** Lo último que mandó un teclado (para el monitor MIDI de Ajustes). */
+struct MidiMonitorEvent
+{
+    enum class Route { none, keys, pads, knob, programChange, ignored };
+
+    juce::uint8 bytes[3] {};
+    int size = 0;
+    Route route = Route::none;
+    juce::uint32 timeMs = 0;
+
+    juce::String describe() const;
+};
+
+/** Cómo está un teclado ahora: para encontrar por qué algo no suena. */
+struct KeyboardStatus
+{
+    bool portOpen = false;
+    int messages = 0;              // mensajes recibidos desde que se conectó
+    juce::String keysSound;        // qué instrumento tienen las teclas
+    bool keysReady = false;        // el instrumento de las teclas está cargado
+    int keysReceived = 0, keysPlayed = 0, keysBlocks = 0;
+    float keysPeak = 0.0f;
+    float keysVolume = 0.8f;       // posición del fader de la pista de las teclas
+    bool keysMuted = false;
+    bool padsReady = false;
+};
 
 /** Un teclado conectado ahora mismo. */
 struct ConnectedKeyboard
@@ -75,6 +102,16 @@ public:
 
     /** Qué tan fuerte se está tocando ahora (0..1, decae solo): para las luces de la interfaz. */
     float getActivity (const juce::String& recordId) const;
+
+    /** Los últimos mensajes de un teclado (el más nuevo primero). */
+    std::vector<MidiMonitorEvent> getRecentMessages (const juce::String& recordId, int max = 12) const;
+
+    /** Estado de un teclado para el diagnóstico. */
+    KeyboardStatus getStatus (const juce::String& recordId);
+
+    /** El instrumento que suena con las teclas (o los pads) de un teclado. */
+    LiveSynthPlugin* getKeysSynth (const juce::String& recordId);
+    LiveSynthPlugin* getPadsSynth (const juce::String& recordId);
 
     /** Revisa los dispositivos MIDI ahora. */
     void sync();

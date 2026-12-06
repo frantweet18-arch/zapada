@@ -16,6 +16,10 @@ public:
     void setIcon (Icon i)           { icon = i; repaint(); }
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
 
+    /** ¿El último clic fue con el botón derecho (o Ctrl+clic en Mac)? */
+    bool wasRightClick() const noexcept     { return lastRightClick; }
+    void clicked (const juce::ModifierKeys& m) override     { lastRightClick = m.isPopupMenu(); }
+
     void paintButton (juce::Graphics& g, bool highlighted, bool down) override
     {
         auto r = getLocalBounds().toFloat().reduced (1.0f);
@@ -56,6 +60,7 @@ public:
 private:
     Icon icon;
     juce::Colour onColour;
+    bool lastRightClick = false;
 };
 
 /** Medidor de nivel vertical, con caída suave. */

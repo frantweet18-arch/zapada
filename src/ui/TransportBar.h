@@ -27,8 +27,11 @@ public:
     void resized() override;
 
 private:
+    void showRecordMenu();
+
     Session& session;
     AppMode mode = AppMode::loop;
+    bool compactPosition = false;
 
     juce::Label logo { {}, "Zapada" };
     juce::TextButton loopMode { "Loop" }, proMode { "Pro" };

@@ -1,0 +1,8 @@
+Motor del Yamaha DX7 de Dexed 0.9.4hf1 (https://github.com/asb2m10/dexed).
+
+- msfa/: Music Synthesizer for Android, Copyright 2012-2013 Google Inc., licencia Apache 2.0
+  (algunos archivos con cambios de Pascal Gauthier, misma licencia).
+- EngineMkI.*: Copyright 2014-2017 Pascal Gauthier, GPLv3 (emulación del chip del DX7 "Mark I").
+
+Cambios de Zapada: synth.h sin OSAtomic (obsoleto en macOS) ni mensajes de depuración, y sin
+incluir el Dexed.h del plugin original. El resto, tal cual.

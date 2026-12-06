@@ -5,36 +5,103 @@
 #include "plugins/CustomEffects.h"
 #include "plugins/LimiterPlugin.h"
 #include "plugins/Sf2Plugin.h"
+#include "plugins/Dx7Plugin.h"
 
 namespace zapada
 {
+namespace
+{
+const juce::String salamander = "pianos/salamander/salamander.sfz";
+const juce::String upright    = "pianos/upright-kw/upright-kw.sfz";
+
+InstrumentInfo sampled (juce::String id, juce::String label, juce::String category, juce::String sfz,
+                        float bright, float gain, juce::String fallback)
+{
+    InstrumentInfo i;
+    i.id = std::move (id);
+    i.label = std::move (label);
+    i.category = std::move (category);
+    i.sfzFile = std::move (sfz);
+    i.brightness = bright;
+    i.gainDb = gain;
+    i.fallback = std::move (fallback);
+    return i;
+}
+
+InstrumentInfo gmSound (juce::String id, juce::String label, juce::String category, int bank, int program, float bright = 0.0f)
+{
+    InstrumentInfo i;
+    i.id = std::move (id);
+    i.label = std::move (label);
+    i.category = std::move (category);
+    i.gmBank = bank;
+    i.gmProgram = program;
+    i.brightness = bright;
+    return i;
+}
+
+InstrumentInfo dx7 (juce::String id, juce::String label, juce::String category, juce::String voice, juce::String fallback)
+{
+    InstrumentInfo i;
+    i.id = std::move (id);
+    i.label = std::move (label);
+    i.category = std::move (category);
+    i.dx7Voice = std::move (voice);
+    i.fallback = std::move (fallback);
+    return i;
+}
+} // namespace
+
 BuiltInInstruments::BuiltInInstruments (te::Engine& e)
     : engine (e)
 {
     engine.getPluginManager().createBuiltInType<SfizzPlugin>();
     engine.getPluginManager().createBuiltInType<Sf2Plugin>();
+    engine.getPluginManager().createBuiltInType<Dx7Plugin>();
     engine.getPluginManager().createBuiltInType<LimiterPlugin>();
     engine.getPluginManager().createBuiltInType<DistortionPlugin>();
     engine.getPluginManager().createBuiltInType<TremoloPlugin>();
     engine.getPluginManager().createBuiltInType<LoFiPlugin>();
 
+    const juce::String fav = "Favoritos", pianos = "Pianos";
+
     // Los de siempre, a un clic. Los ids quedan fijos porque se guardan en teclados.json.
     instruments = {
-        { "piano",  "Piano",           "Favoritos", 0,   0 },
-        { "epiano", u8"Piano eléctrico"_s, "Favoritos", 0,   4 },
-        { "bass",   "Bajo",            "Favoritos", 0,   33 },
-        { "synth",  "Sinte",           "Favoritos", 0,   81 },
-        { "pad",    "Pad",             "Favoritos", 0,   89 },
-        { "drums",  u8"Batería"_s,         "Favoritos", 128, 0 },
+        sampled ("piano",      "Piano de cola",                fav, salamander, 0.3f, 5.0f, "gm:0"),
+        sampled ("piano-rock", "Piano brillante (rock)",       fav, salamander, 0.9f, 4.5f, "gm:1"),
+        dx7     ("epiano",     u8"Piano eléctrico DX7"_s,      fav, "dx7:rom1a:10", "gm:4"),
+        gmSound      ("bass",       "Bajo",                         fav, 0,   33),
+        gmSound      ("synth",      "Sinte",                        fav, 0,   81),
+        gmSound      ("pad",        "Pad",                          fav, 0,   89),
+        gmSound      ("drums",      u8"Batería"_s,                  fav, 128, 0),
+
+        // pianos de verdad (sampleados) y los clásicos de los 80
+        sampled ("pno:c5",       "Piano de cola (Yamaha C5)",            pianos, salamander, 0.3f,  5.0f, "gm:0"),
+        sampled ("pno:c5-rock",  "Piano de cola brillante (rock)",       pianos, salamander, 0.9f,  4.5f, "gm:1"),
+        sampled ("pno:c5-soft",  "Piano de cola suave",                  pianos, salamander, 0.0f,  5.0f, "gm:0"),
+        sampled ("pno:kw",       "Piano vertical (Kawai)",               pianos, upright,    0.15f, 3.0f, "gm:0"),
+        sampled ("pno:kw-rock",  "Piano vertical brillante (rock)",      pianos, upright,    0.85f, 2.5f, "gm:1"),
+        gmSound      ("pno:cp",       u8"Piano eléctrico de cola (tipo CP-70)"_s, pianos, 0, 2, 0.5f),
+        dx7     ("pno:dx7-ep",   "DX7 E.PIANO 1",                        pianos, "dx7:rom1a:10", "gm:4"),
+        dx7     ("pno:dx7-eg",   "DX7 E.GRAND 1 (tipo CP-80)",           pianos, "dx7:rom3b:1",  "gm:2"),
+        dx7     ("pno:dx7-p1",   "DX7 PIANO 1",                          pianos, "dx7:rom1a:7",  "gm:1"),
+        dx7     ("pno:dx7-p2",   "DX7 PIANO 2",                          pianos, "dx7:rom1a:8",  "gm:1"),
+        dx7     ("pno:dx7-ht",   "DX7 HONKY TONK",                       pianos, "dx7:rom3b:3",  "gm:3"),
     };
 
+    // los 256 sonidos de fábrica del DX7, por cartucho (ROM1A a ROM4B)
+    for (auto& e : Dx7Library::get())
+        instruments.push_back (dx7 (e.id, e.name, "DX7 " + e.cartridge.replace ("ROM", "ROM "), e.id, "gm:0"));
+
+    // los pianos del banco GM llevan "(GM)" para no confundirse con los sampleados
     for (int p = 0; p < 128; ++p)
-        instruments.push_back ({ "gm:" + juce::String (p), juce::String::fromUTF8 (gm::programs[p]),
-                                 juce::String::fromUTF8 (gm::categories[p / 8]), 0, p });
+        instruments.push_back (gmSound ("gm:" + juce::String (p),
+                                        juce::String::fromUTF8 (gm::programs[p]) + (p < 8 ? " (GM)" : ""),
+                                        juce::String::fromUTF8 (gm::categories[p / 8]), 0, p));
 
     for (auto& kit : gm::drumKits)
-        instruments.push_back ({ "kit:" + juce::String (kit.program), juce::String::fromUTF8 (kit.name),
-                                 u8"Baterías"_s, 128, kit.program });
+        instruments.push_back (gmSound ("kit:" + juce::String (kit.program), juce::String::fromUTF8 (kit.name),
+                                        u8"Baterías"_s, 128, kit.program));
 
     numBuiltIn = instruments.size();
     rescanUserBanks();
@@ -139,10 +206,22 @@ void BuiltInInstruments::rescanUserBanks()
         const auto category = u8"Banco: "_s + f.getFileNameWithoutExtension();
 
         for (auto& p : presets)
-            instruments.push_back ({ "sf2:" + f.getFileName() + ":" + juce::String (p.bank) + ":" + juce::String (p.program),
-                                     p.bank == 128 ? p.name + u8" (batería)"_s : p.name, category,
-                                     p.bank, p.program, {}, f.getFullPathName() });
+        {
+            auto info = gmSound ("sf2:" + f.getFileName() + ":" + juce::String (p.bank) + ":" + juce::String (p.program),
+                            p.bank == 128 ? p.name + u8" (batería)"_s : p.name, category, p.bank, p.program);
+            info.sf2File = f.getFullPathName();
+            instruments.push_back (info);
+        }
     }
+
+    // archivos .sfz que agregue el usuario
+    auto sfzFiles = folder.findChildFiles (juce::File::findFiles, true, "*.sfz");
+    sfzFiles.sort();
+
+    for (auto& f : sfzFiles)
+        instruments.push_back (sampled ("sfz:" + f.getRelativePathFrom (folder).replaceCharacter ('\\', '/'),
+                                        f.getFileNameWithoutExtension(), "Mis sonidos (SFZ)",
+                                        f.getRelativePathFrom (folder).replaceCharacter ('\\', '/'), 0.0f, 0.0f, "gm:0"));
 }
 
 const InstrumentInfo* BuiltInInstruments::find (const juce::String& id) const
@@ -152,6 +231,14 @@ const InstrumentInfo* BuiltInInstruments::find (const juce::String& id) const
             return &i;
 
     return nullptr;
+}
+
+bool BuiltInInstruments::isDrumKit (const juce::String& id) const
+{
+    if (auto* i = find (id))
+        return i->dx7Voice.isEmpty() && i->sfzFile.isEmpty() && i->gmBank == 128;
+
+    return id.startsWith ("kit:") || id == "drums";
 }
 
 std::vector<juce::String> BuiltInInstruments::getCategories() const
@@ -182,6 +269,7 @@ juce::File BuiltInInstruments::findSoundFont()
     const juce::File candidates[] =
     {
         getLibraryFolder().getChildFile (name),
+        getBundledResourcesFolder().getChildFile (name),
         app.getChildFile ("Contents/Resources").getChildFile (name),           // macOS (.app)
         app.getParentDirectory().getChildFile ("resources").getChildFile (name), // Windows / Linux
         app.getParentDirectory().getChildFile (name),
@@ -200,13 +288,108 @@ juce::File BuiltInInstruments::findSoundFont()
     return {};
 }
 
-Sf2Plugin* BuiltInInstruments::findSf2 (te::AudioTrack& track)
+juce::File BuiltInInstruments::resolveSfz (const juce::String& rel) const
+{
+    auto bundled = getBundledResourcesFolder().getChildFile (rel);
+
+    if (bundled.existsAsFile())
+        return bundled;
+
+    return getLibraryFolder().getChildFile (rel);
+}
+
+bool BuiltInInstruments::isAvailable (const InstrumentInfo& info) const
+{
+    if (info.dx7Voice.isNotEmpty())
+        return Dx7Library::find (info.dx7Voice) != nullptr;
+
+    if (info.sfzFile.isNotEmpty())
+        return resolveSfz (info.sfzFile).existsAsFile();
+
+    return (info.sf2File.isNotEmpty() ? juce::File (info.sf2File) : findSoundFont()).existsAsFile();
+}
+
+LiveSynthPlugin* BuiltInInstruments::findSynth (te::AudioTrack& track)
 {
     for (auto* p : track.pluginList)
-        if (auto* sf2 = dynamic_cast<Sf2Plugin*> (p))
-            return sf2;
+        if (auto* s = dynamic_cast<LiveSynthPlugin*> (p))
+            return s;
 
     return nullptr;
+}
+
+Sf2Plugin* BuiltInInstruments::findSf2 (te::AudioTrack& track)
+{
+    return dynamic_cast<Sf2Plugin*> (findSynth (track));
+}
+
+bool BuiltInInstruments::loadOnce (te::AudioTrack& track, const InstrumentInfo& info)
+{
+    if (! isAvailable (info))
+        return false;
+
+    const juce::String wantedType = info.dx7Voice.isNotEmpty() ? juce::String (Dx7Plugin::xmlTypeName)
+                                  : info.sfzFile.isNotEmpty()  ? juce::String (SfizzPlugin::xmlTypeName)
+                                                               : juce::String (Sf2Plugin::xmlTypeName);
+
+    auto apply = [&] (LiveSynthPlugin& synth) -> bool
+    {
+        bool ok = false;
+
+        if (auto* d = dynamic_cast<Dx7Plugin*> (&synth))
+        {
+            if (auto* entry = Dx7Library::find (info.dx7Voice))
+            {
+                d->setVoice (entry->voice);
+                ok = true;
+            }
+        }
+        else if (auto* s = dynamic_cast<SfizzPlugin*> (&synth))
+        {
+            s->setGainDb (info.gainDb);
+            ok = s->loadSfz (resolveSfz (info.sfzFile));
+        }
+        else if (auto* f = dynamic_cast<Sf2Plugin*> (&synth))
+        {
+            const auto bank = info.sf2File.isNotEmpty() ? juce::File (info.sf2File) : findSoundFont();
+            ok = f->setSound (bank, info.gmBank, info.gmProgram);
+        }
+
+        if (ok)
+            synth.setBrightness (info.brightness);
+
+        return ok;
+    };
+
+    // camino rápido: el mismo tipo de instrumento ya está en la pista, solo se le cambia el sonido
+    if (auto* existing = findSynth (track))
+        if (existing->getPluginType() == wantedType)
+            if (apply (*existing))
+                return true;
+
+    // sacar el instrumento anterior
+    for (int i = track.pluginList.size(); --i >= 0;)
+        if (auto* p = track.pluginList[i])
+            if (p->isSynth())
+                p->deleteFromParent();
+
+    if (auto plugin = track.edit.getPluginCache().createNewPlugin (wantedType, {}))
+    {
+        track.pluginList.insertPlugin (plugin, 0, nullptr);
+
+        if (auto* synth = dynamic_cast<LiveSynthPlugin*> (plugin.get()))
+        {
+            if (apply (*synth))
+            {
+                track.edit.restartPlayback();
+                return true;
+            }
+        }
+
+        plugin->deleteFromParent();
+    }
+
+    return false;
 }
 
 bool BuiltInInstruments::loadInto (te::AudioTrack& track, const juce::String& instrumentId)
@@ -216,60 +399,29 @@ bool BuiltInInstruments::loadInto (te::AudioTrack& track, const juce::String& in
     if (info == nullptr)
         info = find ("piano");
 
-    // camino rápido: ya hay un plugin SF2 en la pista, solo se le cambia el programa
-    const auto bankFile = info->sf2File.isNotEmpty() ? juce::File (info->sf2File) : findSoundFont();
+    // si falta el sonido (por ejemplo, el paquete de pianos), se prueba el de respaldo
+    for (int guard = 0; info != nullptr && guard < 4; ++guard)
+    {
+        if (loadOnce (track, *info))
+            return true;
 
-    if (info->sfzFile.isEmpty())
-        if (auto* existing = findSf2 (track))
-            if (bankFile.existsAsFile())
-                if (existing->setSound (bankFile, info->gmBank, info->gmProgram))
-                    return true;
+        info = info->fallback.isNotEmpty() ? find (info->fallback) : nullptr;
+    }
 
-    // sacar el instrumento anterior
+    if (auto* gmPiano = find ("gm:0"))
+        if (loadOnce (track, *gmPiano))
+            return true;
+
+    // sinte interno de respaldo (4OSC), para que siempre suene algo
     for (int i = track.pluginList.size(); --i >= 0;)
         if (auto* p = track.pluginList[i])
             if (p->isSynth())
                 p->deleteFromParent();
 
-    auto& cache = track.edit.getPluginCache();
-
-    if (info->sfzFile.isNotEmpty())
-    {
-        auto sfz = getLibraryFolder().getChildFile (info->sfzFile);
-
-        if (sfz.existsAsFile())
-        {
-            if (auto plugin = cache.createNewPlugin (SfizzPlugin::xmlTypeName, {}))
-            {
-                track.pluginList.insertPlugin (plugin, 0, nullptr);
-
-                if (auto* sfizz = dynamic_cast<SfizzPlugin*> (plugin.get()))
-                    if (sfizz->loadSfz (sfz))
-                        return true;
-
-                plugin->deleteFromParent();
-            }
-        }
-    }
-
-    if (bankFile.existsAsFile())
-    {
-        if (auto plugin = cache.createNewPlugin (Sf2Plugin::xmlTypeName, {}))
-        {
-            track.pluginList.insertPlugin (plugin, 0, nullptr);
-
-            if (auto* p = dynamic_cast<Sf2Plugin*> (plugin.get()))
-                if (p->setSound (bankFile, info->gmBank, info->gmProgram))
-                    return true;
-
-            plugin->deleteFromParent();
-        }
-    }
-
-    // sinte interno de respaldo (4OSC)
-    if (auto plugin = cache.createNewPlugin (te::FourOscPlugin::xmlTypeName, {}))
+    if (auto plugin = track.edit.getPluginCache().createNewPlugin (te::FourOscPlugin::xmlTypeName, {}))
     {
         track.pluginList.insertPlugin (plugin, 0, nullptr);
+        track.edit.restartPlayback();
         return true;
     }
 

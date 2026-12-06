@@ -35,8 +35,30 @@ jobs:
       - name: Compilar
         run: cmake --build build --parallel
 
+      # Una placa de audio virtual (BlackHole) para que los tests en tiempo real corran con audio
+      # de verdad en la Mac de GitHub, que no trae ninguna. Si no se puede instalar, los tests
+      # igual verifican que el MIDI llegue a cada instrumento.
+      - name: Placa de audio virtual para los tests
+        continue-on-error: true
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 5
+          system_profiler SPAudioDataType | head -30
+
       - name: Correr los tests
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --verbose
+
+      - name: Verificar que los sonidos están dentro de la app
+        run: |
+          APP=$(find build -name "Zapada.app" -maxdepth 4 | head -1)
+          R="$APP/Contents/Resources"
+          for f in zapada-content.txt GeneralUser-GS.sf2 dx7/rom1a.syx dx7/rom4b.syx \
+                   pianos/salamander/salamander.sfz pianos/upright-kw/upright-kw.sfz LICENCIAS.txt; do
+            [ -f "$R/$f" ] || { echo "Falta $f dentro de la app"; exit 1; }
+          done
+          echo "Samples de piano: $(ls "$R/pianos/salamander/samples" | wc -l)"
+          du -sh "$R"
 
       - name: Verificar que el binario sirve para Catalina
         run: |
@@ -84,4 +106,4 @@ jobs:
           cmake --build C:\zb --parallel
       - name: Correr los tests
         shell: cmd
-        run: ctest --test-dir C:\zb --output-on-failure
+        run: ctest --test-dir C:\zb --output-on-failure --verbose

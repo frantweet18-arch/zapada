@@ -7,7 +7,9 @@
 #include "MidiCapture.h"
 #include "TrackKinds.h"
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 
 namespace zapada
 {
@@ -193,6 +195,10 @@ private:
     int autosaveCounter = 0;
     int takeCounter = 1;
     LatencyMode latencyMode = LatencyMode::normal;
+
+    // perillas: no saltan de golpe; toman el control recién cuando pasan por el valor actual
+    std::set<juce::String> knobPicked;
+    std::map<juce::String, float> knobLast;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
 };

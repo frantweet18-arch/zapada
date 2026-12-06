@@ -29,9 +29,15 @@ TransportBar::TransportBar (Session& s)
     rewind.onClick = [this] { session.rewind(); };
     stopB.onClick  = [this] { session.stop(); if (onStopPressed) onStopPressed(); };
     playB.onClick  = [this] { session.togglePlay(); };
-    recB.onClick   = [this] { session.toggleRecord(); };
+    recB.onClick   = [this]
+    {
+        if (recB.wasRightClick())
+            showRecordMenu();
+        else
+            session.toggleRecord();
+    };
     playB.setTooltip ("Reproducir / pausar (barra espaciadora)");
-    recB.setTooltip (u8"Grabar lo que tocás en las pistas armadas"_s);
+    recB.setTooltip (u8"Grabar lo que tocás en las pistas armadas (clic derecho: opciones de grabación)"_s);
 
     position.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 22.0f, juce::Font::bold));
     position.setJustificationType (juce::Justification::centred);
@@ -117,7 +123,8 @@ void TransportBar::refresh()
         tempo.setValue (session.getTempo(), juce::dontSendNotification);
 
     const double pos = session.getPositionSeconds();
-    const auto text = formatPosition (session, pos) + "    " + formatTime (pos);
+    const auto text = compactPosition ? formatPosition (session, pos)
+                                      : formatPosition (session, pos) + "    " + formatTime (pos);
 
     if (position.getText() != text)
         position.setText (text, juce::dontSendNotification);
@@ -135,40 +142,90 @@ void TransportBar::paint (juce::Graphics& g)
     g.fillRect (0, getHeight() - 1, getWidth(), 1);
 }
 
+void TransportBar::showRecordMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("Al grabar");
+
+    for (int i = 1; i <= quantise.getNumItems(); ++i)
+        m.addItem (i, quantise.getItemText (i - 1), true, quantise.getSelectedId() == i);
+
+    m.addSeparator();
+    m.addItem (100, u8"Un compás de cuenta antes de grabar"_s, true, session.isCountInOn());
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&recB), [this] (int r)
+    {
+        if (r >= 1 && r <= quantise.getNumItems())
+            quantise.setSelectedId (r);          // dispara onChange
+        else if (r == 100)
+            session.setCountIn (! session.isCountInOn());
+    });
+}
+
 void TransportBar::resized()
 {
-    auto r = getLocalBounds().reduced (12, 9);
+    // La barra se arma por escalones según el ancho: primero se esconde el nombre del proyecto,
+    // después se achica todo y, en ventanas muy angostas, la cuantización pasa al menú del botón
+    // de grabar (clic derecho). Nunca se pisan los controles.
+    // con todo a tamaño normal la barra necesita ~1380 px; por debajo se usa la versión compacta
+    const int w = getWidth();
+    const bool medium = w >= 1380;
+    compactPosition = ! medium;
 
-    logo.setBounds (r.removeFromLeft (118));
-    loopMode.setBounds (r.removeFromLeft (64));
+    auto r = getLocalBounds().reduced (medium ? 12 : 8, 9);
+
+    logo.setFont (juce::FontOptions (medium ? 26.0f : 21.0f, juce::Font::bold));
+    logo.setBounds (r.removeFromLeft (medium ? 112 : 84));
+    loopMode.setBounds (r.removeFromLeft (medium ? 64 : 56));
     r.removeFromLeft (4);
-    proMode.setBounds (r.removeFromLeft (64));
-    r.removeFromLeft (24);
+    proMode.setBounds (r.removeFromLeft (medium ? 64 : 56));
+    r.removeFromLeft (medium ? 20 : 10);
 
     for (auto* b : { &rewind, &stopB, &playB, &recB })
     {
-        b->setBounds (r.removeFromLeft (44));
-        r.removeFromLeft (6);
+        b->setBounds (r.removeFromLeft (medium ? 44 : 38));
+        r.removeFromLeft (medium ? 6 : 4);
     }
 
-    r.removeFromLeft (10);
-    position.setBounds (r.removeFromLeft (190));
-    r.removeFromLeft (14);
-    tempoLabel.setBounds (r.removeFromLeft (34));
-    tempo.setBounds (r.removeFromLeft (120));
-    r.removeFromLeft (12);
-    metronome.setBounds (r.removeFromLeft (40));
-    r.removeFromLeft (6);
-    countIn.setBounds (r.removeFromLeft (66));
-    r.removeFromLeft (6);
-    loopB.setBounds (r.removeFromLeft (40));
+    r.removeFromLeft (medium ? 8 : 4);
+    position.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), medium ? 22.0f : 19.0f, juce::Font::bold));
+    position.setBounds (r.removeFromLeft (medium ? 184 : 104));
+    r.removeFromLeft (medium ? 12 : 6);
 
-    settingsB.setBounds (r.removeFromRight (80));
-    r.removeFromRight (6);
-    projectB.setBounds (r.removeFromRight (92));
-    r.removeFromRight (10);
-    quantise.setBounds (r.removeFromRight (140));
-    r.removeFromRight (8);
-    projectName.setBounds (r.removeFromRight (juce::jmin (220, r.getWidth())));
+    tempoLabel.setVisible (medium);
+
+    if (medium)
+        tempoLabel.setBounds (r.removeFromLeft (36));
+
+    tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, medium ? 56 : 46, 30);
+    tempo.setBounds (r.removeFromLeft (medium ? 120 : 100));
+    r.removeFromLeft (medium ? 12 : 6);
+    metronome.setBounds (r.removeFromLeft (medium ? 40 : 36));
+    r.removeFromLeft (medium ? 6 : 4);
+    countIn.setBounds (r.removeFromLeft (medium ? 70 : 62));
+    r.removeFromLeft (medium ? 6 : 4);
+    loopB.setBounds (r.removeFromLeft (medium ? 40 : 36));
+    r.removeFromLeft (8);
+
+    // derecha
+    settingsB.setBounds (r.removeFromRight (medium ? 84 : 74));
+    r.removeFromRight (medium ? 6 : 4);
+    projectB.setBounds (r.removeFromRight (medium ? 94 : 84));
+    r.removeFromRight (medium ? 10 : 6);
+
+    // lo que no entra completo no se muestra (la cuantización sigue en el clic derecho de ●)
+    const int qW = medium ? 140 : 118;
+    quantise.setVisible (r.getWidth() >= qW);
+
+    if (quantise.isVisible())
+    {
+        quantise.setBounds (r.removeFromRight (qW).withSizeKeepingCentre (qW, juce::jmin (36, r.getHeight())));
+        r.removeFromRight (8);
+    }
+
+    projectName.setVisible (r.getWidth() >= 90);
+
+    if (projectName.isVisible())
+        projectName.setBounds (r.removeFromRight (juce::jmin (240, r.getWidth())));
 }
 } // namespace zapada

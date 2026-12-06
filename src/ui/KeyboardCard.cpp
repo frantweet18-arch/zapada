@@ -12,9 +12,10 @@ KeyboardCard::KeyboardCard (Session& s, juce::String id)
     refresh();
 }
 
-juce::Rectangle<int> KeyboardCard::instrumentArea() const  { return { 14, 30, getWidth() - 28, 34 }; }
-juce::Rectangle<int> KeyboardCard::drumsArea() const       { return { 14, getHeight() - 30, getWidth() - 56, 22 }; }
-juce::Rectangle<int> KeyboardCard::menuArea() const        { return { getWidth() - 36, 6, 28, 22 }; }
+// Tres renglones que no se tocan: nombre del teclado, instrumento y pads.
+juce::Rectangle<int> KeyboardCard::instrumentArea() const  { return { 14, 27, getWidth() - 28, juce::jmax (22, getHeight() - 27 - 26) }; }
+juce::Rectangle<int> KeyboardCard::drumsArea() const       { return { 14, getHeight() - 25, getWidth() - 28, 18 }; }
+juce::Rectangle<int> KeyboardCard::menuArea() const        { return { getWidth() - 36, 5, 28, 20 }; }
 
 void KeyboardCard::refresh()
 {
@@ -78,19 +79,32 @@ void KeyboardCard::paint (juce::Graphics& g)
 
     g.setColour (theme::dim);
     g.setFont (juce::FontOptions (13.0f));
-    g.drawText (name, 14, 8, getWidth() - 56, 18, juce::Justification::centredLeft, true);
+    g.drawText (name, 14, 6, getWidth() - 56, 18, juce::Justification::centredLeft, true);
 
-    auto ia = instrumentArea().toFloat();
+    auto ia = instrumentArea();
 
     if (hover == 1)
     {
         g.setColour (theme::panelHi);
-        g.fillRoundedRectangle (ia.expanded (4.0f, 0.0f), 6.0f);
+        g.fillRoundedRectangle (ia.toFloat().expanded (4.0f, 0.0f), 6.0f);
     }
 
+    // el nombre del instrumento usa la letra más grande que entra (y si no entra, termina en "…")
     g.setColour (juce::Colours::white);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText (instrument, ia.toNearestInt().reduced (4, 0), juce::Justification::centredLeft, true);
+    const auto textArea = ia.reduced (4, 0);
+    float size = juce::jmin (21.0f, (float) ia.getHeight() - 4.0f);
+
+    for (; size > 14.0f; size -= 1.0f)
+    {
+        juce::GlyphArrangement ga;
+        ga.addLineOfText (juce::Font (juce::FontOptions (size, juce::Font::bold)), instrument, 0.0f, 0.0f);
+
+        if (ga.getBoundingBox (0, -1, true).getWidth() <= (float) textArea.getWidth())
+            break;
+    }
+
+    g.setFont (juce::FontOptions (size, juce::Font::bold));
+    g.drawText (instrument, textArea, juce::Justification::centredLeft, true);
 
     auto da = drumsArea();
     g.setColour (hover == 2 ? theme::text : theme::dim);
@@ -149,6 +163,10 @@ KeyboardStrip::KeyboardStrip (Session& s)
     hint.setJustificationType (juce::Justification::centredLeft);
     hint.setColour (juce::Label::textColourId, theme::dim);
     addAndMakeVisible (hint);
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (false, true, false, true);
+    viewport.setScrollBarThickness (7);
+    addAndMakeVisible (viewport);
     rebuild();
     startTimerHz (30);
 }
@@ -175,7 +193,7 @@ void KeyboardStrip::rebuild()
         card->onInstrument = [this, id] { pickInstrument (id, false); };
         card->onDrums = [this, id] { pickDrums (id); };
         card->onMenu = [this, id] (juce::Point<int>) { showMenu (id); };
-        addAndMakeVisible (card);
+        content.addAndMakeVisible (card);
     }
 
     hint.setVisible (cards.isEmpty());
@@ -187,12 +205,21 @@ void KeyboardStrip::resized()
 {
     hint.setBounds (getLocalBounds().reduced (12, 0));
 
-    const int w = juce::jlimit (210, 300, cards.isEmpty() ? 250 : getWidth() / cards.size());
+    // Las tarjetas se reparten el ancho; si son muchas, se pueden deslizar de costado
+    // (nunca se pisan ni quedan cortadas por la mitad).
+    const int n = juce::jmax (1, cards.size());
+    const int w = juce::jlimit (170, 300, getWidth() / n);
+    const bool scrolls = w * cards.size() > getWidth();
+    const int h = getHeight() - (scrolls ? 8 : 0);
+
+    viewport.setBounds (getLocalBounds());
+    content.setSize (w * cards.size(), h);
+
     int x = 0;
 
     for (auto* c : cards)
     {
-        c->setBounds (x, 0, w, getHeight());
+        c->setBounds (x, 0, w, h);
         x += w;
     }
 }

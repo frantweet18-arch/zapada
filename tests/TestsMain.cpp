@@ -2,6 +2,7 @@
 #include "engine/KeyboardRegistry.h"
 #include "plugins/SfizzPlugin.h"
 #include "plugins/Sf2Plugin.h"
+#include "plugins/Dx7Plugin.h"
 #include "plugins/LimiterPlugin.h"
 #include "plugins/CustomEffects.h"
 #include "engine/BuiltInInstruments.h"
@@ -207,7 +208,417 @@ static void testSf2Instruments()
     CHECK (lib.getAll().size() >= 6 + 128 + 10);
     CHECK (lib.find ("gm:127") != nullptr);
     CHECK (lib.find ("kit:8") != nullptr);
-    CHECK (lib.find ("epiano")->gmProgram == 4);
+    CHECK (lib.find ("epiano")->dx7Voice == "dx7:rom1a:10");
+}
+
+//==============================================================================
+// Toca notas con un instrumento del catálogo, sin pantalla ni audio, y devuelve lo que sonó.
+static juce::AudioBuffer<float> renderInstrument (te::Engine& engine, BuiltInInstruments& lib, const juce::String& id,
+                                                  std::vector<int> notes, juce::String& pluginType,
+                                                  double seconds = 2.0, int velocity = 100)
+{
+    const int total = (int) (seconds * 48000.0);
+    juce::AudioBuffer<float> out (2, total);
+    out.clear();
+
+    auto edit = te::createEmptyEdit (engine, juce::File::createTempFile (".tracktionedit"));
+    edit->ensureNumberOfAudioTracks (1);
+    auto* track = te::getAudioTracks (*edit)[0];
+    lib.loadInto (*track, id);
+    auto* synth = BuiltInInstruments::findSynth (*track);
+    pluginType = synth != nullptr ? synth->getPluginType() : juce::String();
+
+    if (synth == nullptr)
+        return out;
+
+    synth->initialise ({ tracktion::TimePosition(), 48000.0, 512 });
+
+    te::MidiMessageArray midi;
+
+    for (auto n : notes)
+        midi.addMidiMessage (juce::MidiMessage::noteOn (1, n, (juce::uint8) velocity), 0.0, te::MPESourceID());
+
+    juce::AudioBuffer<float> block (2, 512);
+
+    for (int pos = 0, b = 0; pos < total; pos += 512, ++b)
+    {
+        block.clear();
+        te::PluginRenderContext ctx (&block, 0, 512, b == 0 ? &midi : nullptr, 0.0,
+                                     tracktion::TimeRange(), true, false, true, false);
+        synth->applyToBuffer (ctx);
+
+        const int n = juce::jmin (512, total - pos);
+
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom (ch, pos, block, ch, 0, n);
+
+        // sfizz lee los samples en segundo plano: se le da tiempo como en tiempo real
+        if (synth->getPluginType() == SfizzPlugin::xmlTypeName)
+            juce::Thread::sleep (2);
+    }
+
+    return out;
+}
+
+static float rmsDb (const juce::AudioBuffer<float>& b, int start, int len)
+{
+    return juce::Decibels::gainToDecibels (b.getRMSLevel (0, start, len), -120.0f);
+}
+
+// Frecuencia fundamental por autocorrelación (para ver que el DX7 está afinado).
+static double fundamental (const juce::AudioBuffer<float>& b, int start, int len)
+{
+    const float* x = b.getReadPointer (0, start);
+    double best = 0.0;
+    int bestLag = 0;
+
+    for (int lag = 40; lag < 600; ++lag)
+    {
+        double s = 0.0;
+
+        for (int i = 0; i + lag < len; ++i)
+            s += (double) x[i] * x[i + lag];
+
+        if (s > best)
+        {
+            best = s;
+            bestLag = lag;
+        }
+    }
+
+    // la primera cima fuerte (evita quedarse con el doble del período)
+    for (int div = 4; div >= 2; --div)
+    {
+        const int lag = juce::roundToInt ((double) bestLag / div);
+        double s = 0.0;
+
+        for (int i = 0; i + lag < len; ++i)
+            s += (double) x[i] * x[i + lag];
+
+        if (lag >= 40 && s > 0.9 * best)
+            return 48000.0 / lag;
+    }
+
+    return bestLag > 0 ? 48000.0 / bestLag : 0.0;
+}
+
+// Proporción de energía en los agudos (diferencia entre muestras vecinas).
+static double brightnessOf (const juce::AudioBuffer<float>& b, int start, int len)
+{
+    const float* x = b.getReadPointer (0, start);
+    double all = 0.0, high = 0.0;
+
+    for (int i = 1; i < len; ++i)
+    {
+        all += (double) x[i] * x[i];
+        const double d = (double) x[i] - x[i - 1];
+        high += d * d;
+    }
+
+    return all > 0.0 ? high / all : 0.0;
+}
+
+// El DX7: 256 sonidos de fábrica, afinado, y cada sonido distinto.
+static void testDx7()
+{
+    auto& voices = Dx7Library::get();
+    std::puts (("DX7: " + juce::String ((int) voices.size()) + " sonidos de fabrica").toRawUTF8());
+    CHECK (voices.size() == 256);
+
+    const auto* ep = Dx7Library::find ("dx7:rom1a:10");
+    CHECK (ep != nullptr && ep->name == "E.PIANO 1");
+    const auto* eg = Dx7Library::find ("dx7:rom3b:1");
+    CHECK (eg != nullptr && eg->name == "E.GRAND 1");
+
+    auto enginePtr = createEngine();
+    BuiltInInstruments lib (*enginePtr);
+    juce::String type;
+
+    auto a4 = renderInstrument (*enginePtr, lib, "dx7:rom1a:10", { 69 }, type);
+    CHECK (type == Dx7Plugin::xmlTypeName);
+    const double f = fundamental (a4, 9600, 9600);
+    std::puts (("DX7 E.PIANO 1, La4: " + juce::String (f, 1) + " Hz, pico " + juce::String (a4.getMagnitude (0, 0, a4.getNumSamples()), 3)).toRawUTF8());
+    CHECK (std::abs (f - 440.0) < 8.0);
+    CHECK (a4.getMagnitude (0, 0, a4.getNumSamples()) > 0.02f);
+    CHECK (a4.getMagnitude (0, 0, a4.getNumSamples()) < 1.0f);
+
+    // el bajo suena una octava (o más) abajo del piano en la misma tecla
+    auto brass = renderInstrument (*enginePtr, lib, "dx7:rom1a:0", { 69 }, type);
+    juce::AudioBuffer<float> diff (1, 48000);
+    diff.copyFrom (0, 0, a4, 0, 0, 48000);
+    diff.addFrom (0, 0, brass, 0, 0, 48000, -1.0f);
+    CHECK (diff.getRMSLevel (0, 0, 48000) > 0.3f * a4.getRMSLevel (0, 0, 48000));
+
+    // un sonido que no existe cae al de respaldo (no queda muda la pista)
+    auto none = renderInstrument (*enginePtr, lib, "dx7:noexiste:3", { 60 }, type);
+    CHECK (none.getMagnitude (0, 0, none.getNumSamples()) > 0.01f);
+}
+
+// Pianos sampleados (Yamaha C5 y Kawai vertical) y el "brillo".
+static void testSampledPianos()
+{
+    auto enginePtr = createEngine();
+    BuiltInInstruments lib (*enginePtr);
+    juce::String type;
+
+    for (auto id : { "piano", "pno:kw" })
+    {
+        CHECK (lib.isAvailable (*lib.find (id)));
+        auto c4 = renderInstrument (*enginePtr, lib, id, { 60 }, type, 1.5);
+        CHECK (type == SfizzPlugin::xmlTypeName);
+        const float peak = c4.getMagnitude (0, 0, c4.getNumSamples());
+        const double f = fundamental (c4, 12000, 9600);
+        std::puts ((juce::String (id) + ": pico " + juce::String (peak, 3) + ", Do4 a " + juce::String (f, 1) + " Hz").toRawUTF8());
+        CHECK (peak > 0.02f && peak < 1.0f);
+        CHECK (std::abs (f - 261.6) < 6.0);
+        // se sigue escuchando después del primer pedazo precargado (los samples se leen del disco)
+        CHECK (c4.getRMSLevel (0, 48000, 12000) > 0.001f);
+    }
+
+    // el piano "brillante" tiene más agudos que el normal
+    auto plain = renderInstrument (*enginePtr, lib, "pno:c5-soft", { 60, 64, 67 }, type, 1.0);
+    auto rock = renderInstrument (*enginePtr, lib, "pno:c5-rock", { 60, 64, 67 }, type, 1.0);
+    const double bp = brightnessOf (plain, 2400, 24000), br = brightnessOf (rock, 2400, 24000);
+    std::puts (("brillo: suave " + juce::String (bp, 4) + ", rock " + juce::String (br, 4)).toRawUTF8());
+    CHECK (br > bp * 1.4);
+}
+
+// Todo lo del catálogo carga con el motor que corresponde (sin caer al de respaldo) y los
+// volúmenes quedan parejos: ningún instrumento suena mucho más fuerte o más bajo que el piano GM.
+static void testCatalogAndLevels()
+{
+    auto enginePtr = createEngine();
+    BuiltInInstruments lib (*enginePtr);
+
+    int missing = 0;
+
+    for (auto& i : lib.getAll())
+        if (! lib.isAvailable (i))
+        {
+            ++missing;
+            std::puts (("  falta: " + i.id).toRawUTF8());
+        }
+
+    CHECK (missing == 0);
+    CHECK (lib.getAll().size() >= 7 + 11 + 128 + 10 + 256);
+
+    juce::String type;
+    auto ref = renderInstrument (*enginePtr, lib, "gm:0", { 60, 64, 67 }, type, 1.0);
+    const float refDb = rmsDb (ref, 0, 24000);
+    juce::String line = "niveles (acorde de Do, dB respecto del piano GM):";
+
+    for (auto id : { "piano", "piano-rock", "pno:kw", "pno:kw-rock", "epiano", "pno:dx7-eg", "pno:dx7-p1", "pno:cp", "bass", "dx7:rom1a:0", "dx7:rom1a:14" })
+    {
+        auto b = renderInstrument (*enginePtr, lib, id, { 60, 64, 67 }, type, 1.0);
+        const float db = rmsDb (b, 0, 24000) - refDb;
+        line << "  " << id << " " << juce::String (db, 1);
+        CHECK (db > -10.0f && db < 8.0f);
+        CHECK (b.getMagnitude (0, 0, b.getNumSamples()) < 1.0f);
+
+        const auto* info = lib.find (id);
+        const juce::String expected = info->dx7Voice.isNotEmpty() ? Dx7Plugin::xmlTypeName
+                                    : info->sfzFile.isNotEmpty() ? SfizzPlugin::xmlTypeName : Sf2Plugin::xmlTypeName;
+        CHECK (type == expected);
+    }
+
+    std::puts (line.toRawUTF8());
+}
+
+// EL BUG DEL MPK: las teclas tienen que sonar en vivo, con cualquier tipo de instrumento, y los
+// pads también. Se mide lo que sale de verdad del instrumento de cada pista con el audio andando.
+static void testLiveKeysSound()
+{
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("zapada-test-root7");
+    root.deleteRecursively();
+    Session::setRootFolderForTests (root);
+
+    auto enginePtr = createEngine();
+    Session session (*enginePtr);
+    auto& kb = session.getKeyboards();
+    auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+    const auto id = kb.addVirtualKeyboard ("MPK mini 3");
+    CHECK (id.isNotEmpty());
+
+    const bool audio = enginePtr->getDeviceManager().deviceManager.getCurrentAudioDevice() != nullptr;
+
+    if (audio)
+        waitForAudioToSettle();
+
+    // primero los pads (como hace cualquiera al probar el MPK): no pueden romper las teclas
+    kb.simulateMessage (id, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 110));
+    pump (300);
+    kb.simulateMessage (id, juce::MidiMessage::noteOff (10, 36));
+
+    // la perilla K1 rozada en 0 no puede silenciar las teclas
+    kb.simulateMessage (id, juce::MidiMessage::controllerEvent (1, 70, 0));
+    pump (100);
+
+    for (auto instrument : { "piano", "epiano", "gm:0", "piano-rock", "pno:kw" })
+    {
+        kb.setInstrument (id, instrument);
+        pump (400);
+
+        auto* keys = kb.getKeysSynth (id);
+        CHECK (keys != nullptr);
+
+        if (keys == nullptr)
+            continue;
+
+        const int before = keys->getLiveMessagesPlayed();
+
+        for (int n : { 60, 64, 67 })
+            kb.simulateMessage (id, juce::MidiMessage::noteOn (1, n, (juce::uint8) 100));
+
+        float peak = 0.0f;
+
+        for (int i = 0; i < 10; ++i)
+        {
+            pump (50);
+            peak = juce::jmax (peak, keys->getRecentPeak());
+        }
+
+        for (int n : { 60, 64, 67 })
+            kb.simulateMessage (id, juce::MidiMessage::noteOff (1, n));
+
+        const auto st = kb.getStatus (id);
+        std::puts ((juce::String ("teclas con ") + instrument + ": " + keys->getPluginType() + ", recibidos "
+                    + juce::String (keys->getLiveMessagesReceived()) + ", tocados " + juce::String (keys->getLiveMessagesPlayed() - before)
+                    + ", pico " + juce::String (peak, 3) + ", volumen " + juce::String (st.keysVolume, 2)).toRawUTF8());
+
+        CHECK (keys->hasInstrument());
+        CHECK (st.keysReady);
+        CHECK (st.keysVolume > 0.5f);
+        CHECK (! st.keysMuted);
+
+        if (audio)
+        {
+            CHECK (keys->getLiveMessagesPlayed() - before >= 3);
+            CHECK (peak > 0.005f);
+        }
+
+        pump (200);
+    }
+
+    if (auto* pads = kb.getPadsSynth (id))
+    {
+        float peak = 0.0f;
+        kb.simulateMessage (id, juce::MidiMessage::noteOn (10, 38, (juce::uint8) 120));
+
+        for (int i = 0; i < 8; ++i)
+        {
+            pump (40);
+            peak = juce::jmax (peak, pads->getRecentPeak());
+        }
+
+        std::puts (("pads: pico " + juce::String (peak, 3)).toRawUTF8());
+
+        if (audio)
+            CHECK (peak > 0.005f);
+    }
+    else
+    {
+        CHECK (false);
+    }
+
+    // el monitor MIDI registra por dónde fue cada cosa
+    auto recent = kb.getRecentMessages (id, 40);
+    bool sawKeys = false, sawPads = false, sawKnob = false;
+
+    for (auto& e : recent)
+    {
+        sawKeys |= e.route == MidiMonitorEvent::Route::keys;
+        sawPads |= e.route == MidiMonitorEvent::Route::pads;
+        sawKnob |= e.route == MidiMonitorEvent::Route::knob;
+    }
+
+    CHECK (sawKeys && sawPads && sawKnob);
+
+    if (! recent.empty())
+        std::puts (("monitor: " + recent.front().describe()).toRawUTF8());
+}
+
+// En macOS: un teclado "de verdad" por CoreMIDI (un puerto virtual que se ve como cualquier
+// teclado USB). Teclas por el canal 1 y pads por el 10, como manda el MPK mini mk3.
+static void testCoreMidiKeyboard()
+{
+   #if JUCE_MAC
+    auto port = juce::MidiOutput::createNewDevice ("Zapada Test MPK");
+    CHECK (port != nullptr);
+
+    if (port == nullptr)
+        return;
+
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("zapada-test-root8");
+    root.deleteRecursively();
+    Session::setRootFolderForTests (root);
+
+    auto enginePtr = createEngine();
+    Session session (*enginePtr);
+    auto& kb = session.getKeyboards();
+    auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+    juce::String id;
+
+    for (int i = 0; i < 30 && id.isEmpty(); ++i)
+    {
+        pump (200);
+
+        for (auto& k : kb.getConnected())
+            if (k.name == "Zapada Test MPK")
+                id = k.recordId;
+    }
+
+    std::puts (("CoreMIDI: teclado detectado = " + juce::String (id.isNotEmpty() ? "si" : "no")).toRawUTF8());
+    CHECK (id.isNotEmpty());
+
+    if (id.isEmpty())
+        return;
+
+    const bool audio = enginePtr->getDeviceManager().deviceManager.getCurrentAudioDevice() != nullptr;
+    std::puts (audio ? "CoreMIDI: hay dispositivo de audio" : "CoreMIDI: sin dispositivo de audio (solo se verifica que el MIDI llegue)");
+
+    if (audio)
+        waitForAudioToSettle();
+
+    // pads primero, después teclas
+    port->sendMessageNow (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 110));
+    pump (400);
+    port->sendMessageNow (juce::MidiMessage::noteOff (10, 36));
+
+    for (int n : { 60, 64, 67 })
+        port->sendMessageNow (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100));
+
+    float peak = 0.0f;
+    auto* keys = kb.getKeysSynth (id);
+
+    for (int i = 0; i < 12; ++i)
+    {
+        pump (50);
+
+        if (keys != nullptr)
+            peak = juce::jmax (peak, keys->getRecentPeak());
+    }
+
+    for (int n : { 60, 64, 67 })
+        port->sendMessageNow (juce::MidiMessage::noteOff (1, n));
+
+    pump (200);
+
+    const auto st = kb.getStatus (id);
+    std::puts (("CoreMIDI: puerto " + juce::String (st.portOpen ? "abierto" : "cerrado") + ", mensajes " + juce::String (st.messages)
+                + ", teclas recibieron " + juce::String (keys != nullptr ? keys->getLiveMessagesReceived() : -1)
+                + ", pico " + juce::String (peak, 3)).toRawUTF8());
+
+    CHECK (st.portOpen);
+    CHECK (st.messages >= 8);
+    CHECK (keys != nullptr && keys->getLiveMessagesReceived() >= 6);
+    CHECK (kb.getPadsSynth (id) != nullptr && kb.getPadsSynth (id)->getLiveMessagesReceived() >= 1);
+    CHECK (st.keysReady && st.keysVolume > 0.5f);
+
+    if (audio)
+        CHECK (peak > 0.005f);
+   #endif
 }
 
 static float peakOf (const juce::File& wav, double& seconds)
@@ -541,7 +952,14 @@ static void testKeyboardFlow()
     const auto kbTrackId = k->trackId;
     auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
 
-    // perilla K1 = volumen de la pista
+    // perilla K1 = volumen de la pista, con "toma suave": la perilla del MPK arranca en 0 y
+    // rozarla NO puede dejar muda la pista (era el bug de "las teclas no suenan")
+    const float volBefore = session.getVolume (*session.findTrack (kbTrackId));
+    kb.simulateMessage (id, juce::MidiMessage::controllerEvent (1, 70, 3));
+    pump (80);
+    CHECK (std::abs (session.getVolume (*session.findTrack (kbTrackId)) - volBefore) < 0.001f);
+
+    // al pasar por el valor actual, toma el control
     kb.simulateMessage (id, juce::MidiMessage::controllerEvent (1, 70, 127));
     pump (80);
     CHECK (session.findTrack (kbTrackId) != nullptr && session.getVolume (*session.findTrack (kbTrackId)) > 0.98f);
@@ -987,20 +1405,45 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juceInit;
     std::setvbuf (stdout, nullptr, _IONBF, 0);
 
-    testKeyboardMatching();
-    testRegistryPersistence();
-    testPreferredDevice();
-    testSf2Instruments();
-    testHotplugStability();
-    testUserBanks();
-    testLimiter();
-    testMidiCapture();
-    testSessionExport();
-    testLoopMode();
-    testEffectChainAndAutomation();
-    testKeyboardFlow();
-    testAudioRecording();
-    testAudioLoopRecording();
+    // los tests no suenan por los parlantes: el audio se procesa y se mide, pero sale silencio
+    silentOutputForTests() = true;
+
+    // ZAPADA_TEST=nombre corre solo los tests cuyo nombre contenga eso
+    const juce::String only = juce::SystemStats::getEnvironmentVariable ("ZAPADA_TEST", {});
+    auto run = [&only] (const char* name, void (*fn)())
+    {
+        if (only.isEmpty() || juce::String (name).containsIgnoreCase (only))
+        {
+            std::printf ("== %s\n", name);
+            fn();
+        }
+    };
+
+    run ("KeyboardMatching", testKeyboardMatching);
+    run ("RegistryPersistence", testRegistryPersistence);
+    run ("PreferredDevice", testPreferredDevice);
+    run ("Sf2Instruments", testSf2Instruments);
+    run ("Dx7", testDx7);
+    run ("SampledPianos", testSampledPianos);
+    run ("CatalogAndLevels", testCatalogAndLevels);
+    run ("HotplugStability", testHotplugStability);
+    run ("UserBanks", testUserBanks);
+    run ("Limiter", testLimiter);
+    run ("MidiCapture", testMidiCapture);
+    run ("SessionExport", testSessionExport);
+    run ("LoopMode", testLoopMode);
+    run ("EffectChainAndAutomation", testEffectChainAndAutomation);
+    run ("KeyboardFlow", testKeyboardFlow);
+    run ("LiveKeysSound", testLiveKeysSound);
+    run ("CoreMidiKeyboard", testCoreMidiKeyboard);
+    run ("AudioRecording", testAudioRecording);
+    run ("AudioLoopRecording", testAudioLoopRecording);
+
+    if (only.isNotEmpty())
+    {
+        std::printf (failures == 0 ? "OK\n" : "FALLARON %d\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
 
     if (argc > 1)
     {

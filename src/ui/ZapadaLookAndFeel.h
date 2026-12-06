@@ -2,6 +2,7 @@
 
 #include "engine/TrackKinds.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <BinaryData.h>
 
 namespace zapada
 {
@@ -57,9 +58,33 @@ public:
         setColour (juce::ComboBox::outlineColourId,           theme::line);
     }
 
+    /** Inter (viene con la app) para todo menos los números del reloj: así se ve igual en Mac y en Windows. */
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font& f) override
+    {
+        if (f.getTypefaceName() == juce::Font::getDefaultMonospacedFontName())
+            return LookAndFeel_V4::getTypefaceForFont (f);
+
+        static const juce::Typeface::Ptr regular = juce::Typeface::createSystemTypefaceFor (ZapadaFonts::InterRegular_ttf, ZapadaFonts::InterRegular_ttfSize);
+        static const juce::Typeface::Ptr bold = juce::Typeface::createSystemTypefaceFor (ZapadaFonts::InterBold_ttf, ZapadaFonts::InterBold_ttfSize);
+
+        auto& t = f.isBold() ? bold : regular;
+        return t != nullptr ? t : LookAndFeel_V4::getTypefaceForFont (f);
+    }
+
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override
     {
-        return juce::FontOptions ((float) juce::jmin (16, buttonHeight - 8));
+        return juce::FontOptions ((float) juce::jlimit (11, 15, buttonHeight - 9));
+    }
+
+    /** Texto de botones con poco margen: en los botones chicos (M, S, Auto) JUCE dejaba tanto
+        borde que la letra quedaba diminuta. */
+    void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
+    {
+        g.setFont (getTextButtonFont (b, b.getHeight()));
+        g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
+                         .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+        g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (juce::jmin (6, b.getWidth() / 10), 2),
+                          juce::Justification::centred, 2, 0.85f);
     }
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& bg,
@@ -79,6 +104,46 @@ public:
 
         g.setColour (c);
         g.fillRoundedRectangle (r, 6.0f);
+    }
+
+    /** Perillas que usan todo su lugar (las de JUCE dejan 10 px de margen y en el mezclador
+        quedaban como puntitos). Las que van de -1 a 1 (paneo) se pintan desde el centro. */
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                           float start, float end, juce::Slider& s) override
+    {
+        auto bounds = juce::Rectangle<int> (x, y, w, h).toFloat().reduced (2.0f);
+        const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+
+        if (radius < 4.0f)
+            return;
+
+        const auto centre = bounds.getCentre();
+        const float lineW = juce::jmax (2.0f, radius * 0.2f);
+        const float arcR = radius - lineW * 0.5f;
+        const float angle = start + pos * (end - start);
+        const bool bipolar = s.getMinimum() < 0.0 && s.getMaximum() > 0.0;
+        const float from = bipolar ? (start + end) * 0.5f : start;
+
+        juce::Path track;
+        track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, start, end, true);
+        g.setColour (theme::line);
+        g.strokePath (track, juce::PathStrokeType (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (s.isEnabled() && std::abs (angle - from) > 0.001f)
+        {
+            juce::Path value;
+            value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
+            g.setColour (s.findColour (juce::Slider::rotarySliderFillColourId));
+            g.strokePath (value, juce::PathStrokeType (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        const float bodyR = arcR - lineW * 1.1f;
+        g.setColour (theme::panelHi.brighter (0.1f));
+        g.fillEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f);
+
+        const auto tip = centre.getPointOnCircumference (bodyR * 0.85f, angle);
+        g.setColour (juce::Colours::white);
+        g.drawLine (centre.x, centre.y, tip.x, tip.y, juce::jmax (1.5f, lineW * 0.7f));
     }
 
     void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,

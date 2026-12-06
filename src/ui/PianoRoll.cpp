@@ -1,6 +1,6 @@
 #include "PianoRoll.h"
 #include "engine/Text.h"
-#include "plugins/Sf2Plugin.h"
+#include "plugins/LiveSynthPlugin.h"
 #include <cmath>
 
 namespace zapada
@@ -144,7 +144,7 @@ void PianoRoll::preview (int note, int velocity)
         return;
 
     auto* track = dynamic_cast<te::AudioTrack*> (clip->getTrack());
-    auto* sf2 = track != nullptr ? BuiltInInstruments::findSf2 (*track) : nullptr;
+    auto* sf2 = track != nullptr ? BuiltInInstruments::findSynth (*track) : nullptr;
 
     if (sf2 == nullptr)
         return;
@@ -161,7 +161,7 @@ void PianoRoll::timerCallback()
 {
     if (pendingOff > 0 && --pendingOff == 0 && lastPreviewNote >= 0 && clip != nullptr)
         if (auto* track = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
-            if (auto* sf2 = BuiltInInstruments::findSf2 (*track))
+            if (auto* sf2 = BuiltInInstruments::findSynth (*track))
             {
                 sf2->pushLiveMidi (juce::MidiMessage::noteOff (1, lastPreviewNote));
                 lastPreviewNote = -1;

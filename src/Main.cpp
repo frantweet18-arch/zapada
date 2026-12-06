@@ -14,8 +14,18 @@ public:
         setUsingNativeTitleBar (true);
         setContentOwned (new MainComponent (session), true);
         setResizable (true, true);
-        setResizeLimits (1000, 640, 4000, 3000);
-        centreWithSize (getWidth(), getHeight());
+
+        // La ventana arranca del tamaño que entra en la pantalla (con la barra de menú y el Dock
+        // de macOS), sin quedar cortada.
+        auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr
+                        ? juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea
+                        : juce::Rectangle<int> (0, 0, 1280, 800);
+        const int minW = juce::jmin (1000, area.getWidth()), minH = juce::jmin (640, area.getHeight() - 40);
+        setResizeLimits (minW, minH, 8000, 6000);
+
+        const int w = juce::jlimit (minW, juce::jmax (minW, area.getWidth() - 40), 1360);
+        const int h = juce::jlimit (minH, juce::jmax (minH, area.getHeight() - 60), 840);
+        centreWithSize (w, h);
         setVisible (true);
     }
 

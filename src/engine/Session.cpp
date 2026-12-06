@@ -49,6 +49,18 @@ Session::Session (te::Engine& e)
 
     loadSettings();
 
+    // Los teclados los abre Zapada (KeyboardManager). Si Tracktion también los abre, en Windows el
+    // puerto queda tomado, y cada vez que cambia la lista de MIDI Tracktion rearma todo y frena el
+    // transporte. Así que se le apagan sus entradas MIDI de hardware y su búsqueda periódica.
+    {
+        auto& dm = engine.getDeviceManager();
+        dm.setMidiDeviceScanIntervalSeconds (0);
+
+        for (auto& d : dm.getMidiInDevices())
+            if (dynamic_cast<te::PhysicalMidiInputDevice*> (d.get()) != nullptr && d->isEnabled())
+                d->setEnabled (false);
+    }
+
     const auto last = getAppDataFolder().getChildFile ("ultimo-proyecto.txt").loadFileAsString().trim();
 
     if (last.isNotEmpty() && juce::File (last).existsAsFile() && openProject (juce::File (last)))
@@ -166,6 +178,31 @@ void Session::setupEdit()
         t->getClipSlotList().ensureNumberOfSlots (numScenes);
 
     ensureMasterLimiter();
+
+    // Versiones anteriores dejaban la perilla K1 del MPK manejar el volumen sin "toma suave":
+    // al rozarla, las teclas quedaban casi mudas y el proyecto lo guardaba. Se repara al abrir.
+    knobPicked.clear();
+    knobLast.clear();
+
+    for (auto* t : te::getAudioTracks (*edit))
+    {
+        const auto kind = kindOf (*t);
+
+        if (kind != TrackKind::keyboard && kind != TrackKind::drums)
+            continue;
+
+        if (auto* v = t->getVolumePlugin(); v != nullptr && v->getSliderPos() < 0.2f)
+        {
+            v->setSliderPos (te::decibelsToVolumeFaderPosition (0.0f));
+
+            if (onMessage)
+                onMessage (u8"Subí el volumen de «"_s + t->getName() + u8"», que estaba casi en cero."_s);
+        }
+
+        if (t->isMuted (false) && kind == TrackKind::keyboard)
+            t->setMute (false);
+    }
+
     edit->getTransport().ensureContextAllocated();
     keyboards.attachEdit (edit.get());
     armAudioInputs();
@@ -1185,13 +1222,50 @@ void Session::handleKnob (const juce::String& recordId, int knob, float value)
         if (k.recordId != recordId)
             continue;
 
-        if (auto* t = keyboards.getActiveTrack (k))
+        auto* t = keyboards.getActiveTrack (k);
+
+        if (t == nullptr || knob > 3)
+            continue;
+
+        static const char* names[] = { "volumen", "paneo", "reverb", "eco" };
+        const float current = knob == 0 ? getVolume (*t)
+                            : knob == 1 ? (getPan (*t) + 1.0f) * 0.5f
+                            : getSend (*t, knob == 2 ? busReverb : busDelay);
+
+        // "toma suave": las perillas del MPK arrancan en 0 aunque el volumen esté arriba. Si se
+        // aplicara de una, al rozarla las teclas quedarían mudas. Se espera a que la perilla pase
+        // por el valor actual.
+        const auto key = recordId + ":" + juce::String (knob) + ":" + t->itemID.toString();
+
+        if (knobPicked.count (key) == 0)
         {
-            if (knob == 0)       setVolume (*t, value);
-            else if (knob == 1)  setPan (*t, value * 2.0f - 1.0f);
-            else if (knob == 2)  setSend (*t, busReverb, value);
-            else if (knob == 3)  setSend (*t, busDelay, value);
+            const auto last = knobLast.find (key);
+            const bool near = std::abs (value - current) <= 0.05f;
+            const bool crossed = last != knobLast.end() && (last->second - current) * (value - current) <= 0.0f;
+            knobLast[key] = value;
+
+            if (! near && ! crossed)
+            {
+                if (onMessage)
+                    onMessage (u8"Perilla K"_s + juce::String (knob + 1) + " (" + names[knob] + " de " + t->getName()
+                               + u8"): girala hasta "_s + juce::String (juce::roundToInt (current * 100.0f))
+                               + u8" % para tomar el control. Ahora está en "_s + juce::String (juce::roundToInt (value * 100.0f)) + " %.");
+                continue;
+            }
+
+            knobPicked.insert (key);
         }
+
+        knobLast[key] = value;
+
+        if (knob == 0)       setVolume (*t, value);
+        else if (knob == 1)  setPan (*t, value * 2.0f - 1.0f);
+        else if (knob == 2)  setSend (*t, busReverb, value);
+        else if (knob == 3)  setSend (*t, busDelay, value);
+
+        if (onMessage)
+            onMessage (juce::String (names[knob]).substring (0, 1).toUpperCase() + juce::String (names[knob]).substring (1)
+                       + " de " + t->getName() + ": " + juce::String (juce::roundToInt (value * 100.0f)) + " %");
     }
 }
 } // namespace zapada

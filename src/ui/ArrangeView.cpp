@@ -206,11 +206,18 @@ void TrackHeader::paint (juce::Graphics& g)
         g.fillRoundedRectangle (r.withWidth (6.0f), 3.0f);
     }
 
-    if (feeder.isNotEmpty())
+    // "teclado: …" va en el renglón de los botones, en el hueco entre S y Auto (nunca debajo de ellos)
+    if (feeder.isNotEmpty() && ! monitorB.isVisible())
     {
-        g.setColour (theme::dim);
-        g.setFont (juce::FontOptions (11.5f));
-        g.drawText (feeder, 18, getHeight() - 22, getWidth() - 100, 16, juce::Justification::centredLeft, true);
+        const int x = soloB.getRight() + 8;
+        const int w = autoB.getX() - 6 - x;
+
+        if (w > 30)
+        {
+            g.setColour (theme::dim);
+            g.setFont (juce::FontOptions (11.5f));
+            g.drawText (feeder, x, soloB.getY(), w, soloB.getHeight(), juce::Justification::centredLeft, true);
+        }
     }
 }
 

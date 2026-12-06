@@ -38,7 +38,8 @@ private:
 
 /** Modo Loop: pistas en filas, escenas en columnas. Cada celda es un clip en bucle. */
 class LoopView : public juce::Component,
-                 private juce::Timer
+                 private juce::Timer,
+                 private juce::ScrollBar::Listener
 {
 public:
     LoopView (Session&, LoopController&);
@@ -47,13 +48,14 @@ public:
     /** Se creó la canción en la línea de tiempo: la ventana pasa al modo Pro. */
     std::function<void()> onSongCreated;
 
-    void rebuild()       { repaint(); }
-    void refresh()       { repaint(); }
+    void rebuild()       { updateScroll(); repaint(); }
+    void refresh()       { updateScroll(); repaint(); }
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override   { hoverRow = hoverCol = -2; repaint(); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     static constexpr int headerWidth = 210;
     static constexpr int sceneBarHeight = 44;
@@ -62,6 +64,10 @@ public:
 private:
     void timerCallback() override   { repaint(); }
     juce::Rectangle<int> cellRect (int row, int col) const;
+    int rowsTop() const;
+    int rowY (int row) const;
+    void updateScroll();
+    void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
     juce::Rectangle<int> sceneRect (int col) const;
     int colWidth() const;
     void paintCell (juce::Graphics&, te::AudioTrack&, int row, int col);
@@ -75,6 +81,8 @@ private:
     juce::TextButton addInstrument { "+ Instrumento" }, addDrums { u8"+ Batería"_s };
     juce::Label barsLabel { {}, "Largo de cada loop (compases):" };
     int hoverRow = -2, hoverCol = -2;
+    int scrollY = 0;
+    juce::ScrollBar vbar { true };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoopView)
 };

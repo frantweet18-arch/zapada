@@ -10,7 +10,7 @@ class SettingsDialog : public juce::Component,
                        private juce::Timer
 {
 public:
-    explicit SettingsDialog (Session&);
+    explicit SettingsDialog (Session&, int initialTab = 0);
 
     enum Tab { audio = 0, keyboards = 1, sounds = 2, credits = 3 };
     static void show (Session&, Tab initial = audio);

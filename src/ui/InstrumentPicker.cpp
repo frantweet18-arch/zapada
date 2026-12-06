@@ -65,6 +65,7 @@ InstrumentPicker::InstrumentPicker (const BuiltInInstruments& lib, juce::String 
                 startRow = (int) i;
 
     categoryList.selectRow (startRow);
+    categoryList.scrollToEnsureRowIsOnscreen (startRow);
     refreshInstruments();
     setSize (640, 460);
 }

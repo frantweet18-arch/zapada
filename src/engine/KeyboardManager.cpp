@@ -1,7 +1,7 @@
 #include "KeyboardManager.h"
 #include "engine/Text.h"
 #include "TrackKinds.h"
-#include "plugins/Sf2Plugin.h"
+#include "plugins/LiveSynthPlugin.h"
 #include <algorithm>
 #include <limits>
 
@@ -14,10 +14,18 @@ struct KeyboardManager::Connection
     juce::String recordId, identifier, name;
     te::EditItemID trackId, drumTrackId, activeTrackId;
 
-    // Solo se escriben desde el hilo de mensajes, con la central en pausa para el hilo MIDI
-    std::atomic<Sf2Plugin*> melodic { nullptr };
-    std::atomic<Sf2Plugin*> drums { nullptr };
+    // Solo se escriben desde el hilo de mensajes. Las referencias mantienen vivo el instrumento
+    // mientras el hilo MIDI todavía pueda estar usándolo.
+    std::atomic<LiveSynthPlugin*> melodic { nullptr };
+    std::atomic<LiveSynthPlugin*> drums { nullptr };
+    te::Plugin::Ptr melodicRef, drumsRef;
     std::atomic<bool> drumTrackPending { false };
+
+    // monitor MIDI: anillo chico que escribe el hilo MIDI y lee la interfaz
+    static constexpr int monitorSize = 32;
+    MidiMonitorEvent monitor[monitorSize];
+    std::atomic<int> monitorCount { 0 };
+    std::atomic<int> received { 0 };
 
     std::atomic<juce::uint32> lastNoteMs { 0 };
     std::atomic<float> lastVelocity { 0.0f };
@@ -162,17 +170,15 @@ void KeyboardManager::applyInstrument (Connection& c, bool drums)
     else
         instrumentId = rec->instrumentId.isEmpty() ? "piano" : rec->instrumentId;
 
-    auto& slot = drums ? c.drums : c.melodic;
-    const bool hadPlugin = BuiltInInstruments::findSf2 (*track) != nullptr;
-
-    if (! hadPlugin)
-        slot = nullptr;
-
     instruments.loadInto (*track, instrumentId);
-    slot = BuiltInInstruments::findSf2 (*track);
 
-    if (! hadPlugin)
-        edit->restartPlayback();
+    auto* synth = BuiltInInstruments::findSynth (*track);
+    auto& slot = drums ? c.drums : c.melodic;
+    auto& ref = drums ? c.drumsRef : c.melodicRef;
+
+    // primero el puntero nuevo, después se suelta la referencia vieja
+    slot = synth;
+    ref = synth;
 }
 
 void KeyboardManager::ensureDrumTrack (Connection& c)
@@ -218,6 +224,19 @@ void KeyboardManager::sync()
             ++realConnections;
 
     bool same = devices.size() == realConnections;
+
+    for (auto& c : connections)
+    {
+        if (c->isVirtual || c->input != nullptr)
+            continue;
+
+        if (auto in = juce::MidiInput::openDevice (c->identifier, this))
+        {
+            in->start();
+            const juce::ScopedLock sl (connectionsLock);
+            c->input = std::move (in);
+        }
+    }
 
     for (int i = 0; same && i < devices.size(); ++i)
         same = std::any_of (connections.begin(), connections.end(),
@@ -357,8 +376,26 @@ void KeyboardManager::route (Connection& c, const juce::MidiMessage& m)
                            || m.isChannelPressure() || m.isProgramChange()
                            || m.isAllNotesOff() || m.isAllSoundOff();
 
+    auto log = [&c, &m] (MidiMonitorEvent::Route r)
+    {
+        const int n = juce::jmin (3, m.getRawDataSize());
+        auto& e = c.monitor[c.monitorCount.load() % Connection::monitorSize];
+        e.size = n;
+        std::memcpy (e.bytes, m.getRawData(), (size_t) n);
+        e.route = r;
+        e.timeMs = juce::Time::getMillisecondCounter();
+        ++c.monitorCount;
+    };
+
+    ++c.received;
+
     if (! playable)
+    {
+        if (! m.isActiveSense() && ! m.isMidiClock() && ! m.isSysEx())
+            log (MidiMonitorEvent::Route::ignored);
+
         return;
+    }
 
     const auto recordId = c.recordId;
 
@@ -372,6 +409,8 @@ void KeyboardManager::route (Connection& c, const juce::MidiMessage& m)
     if (m.isProgramChange())
     {
         const int pc = m.getProgramChangeNumber();
+
+        log (MidiMonitorEvent::Route::programChange);
 
         if (pc >= 0 && pc < 16)
             juce::MessageManager::callAsync ([this, recordId, pc]
@@ -389,6 +428,7 @@ void KeyboardManager::route (Connection& c, const juce::MidiMessage& m)
     {
         const int knob = m.getControllerNumber() - 70;
         const float value = (float) m.getControllerValue() / 127.0f;
+        log (MidiMonitorEvent::Route::knob);
 
         juce::MessageManager::callAsync ([this, recordId, knob, value]
         {
@@ -400,6 +440,7 @@ void KeyboardManager::route (Connection& c, const juce::MidiMessage& m)
     }
 
     const bool drum = m.getChannel() == 10;
+    log (drum ? MidiMonitorEvent::Route::pads : MidiMonitorEvent::Route::keys);
 
     if (drum && c.drums.load() == nullptr)
     {
@@ -509,6 +550,7 @@ void KeyboardManager::releaseTrack (te::EditItemID id)
         if (c->drumTrackId == id)
         {
             c->drums = nullptr;
+            c->drumsRef = nullptr;
             c->drumTrackId = {};
 
             for (auto& k : connected)
@@ -625,5 +667,114 @@ void KeyboardManager::setFavourite (const juce::String& recordId, int slot, cons
 {
     registry.setFavourite (recordId, slot, instrumentId);
     registry.saveToFile (registryFile);
+}
+
+//==============================================================================
+juce::String MidiMonitorEvent::describe() const
+{
+    if (size <= 0)
+        return {};
+
+    const juce::MidiMessage m (bytes, size, 0.0);
+    juce::String s;
+
+    if (m.isNoteOn())               s << "Nota " << juce::MidiMessage::getMidiNoteName (m.getNoteNumber(), true, true, 4) << " (vel " << m.getVelocity() << ")";
+    else if (m.isNoteOff())         s << "Suelta " << juce::MidiMessage::getMidiNoteName (m.getNoteNumber(), true, true, 4);
+    else if (m.isProgramChange())   s << "PROG CHANGE " << m.getProgramChangeNumber();
+    else if (m.isController())      s << "CC " << m.getControllerNumber() << " = " << m.getControllerValue();
+    else if (m.isPitchWheel())      s << "Pitch bend " << (m.getPitchWheelValue() - 8192);
+    else if (m.isChannelPressure()) s << "Aftertouch " << m.getChannelPressureValue();
+    else                            s << juce::String::toHexString (bytes, size);
+
+    if (m.getChannel() > 0)
+        s << u8"  ·  canal "_s << m.getChannel();
+
+    switch (route)
+    {
+        case Route::keys:           s << u8"  →  teclas"_s; break;
+        case Route::pads:           s << u8"  →  pads (batería)"_s; break;
+        case Route::knob:           s << u8"  →  perilla K"_s << (m.getControllerNumber() - 69); break;
+        case Route::programChange:  s << u8"  →  cambia instrumento"_s; break;
+        case Route::ignored:        s << u8"  (no se usa)"_s; break;
+        case Route::none:           break;
+    }
+
+    return s;
+}
+
+std::vector<MidiMonitorEvent> KeyboardManager::getRecentMessages (const juce::String& recordId, int max) const
+{
+    std::vector<MidiMonitorEvent> out;
+    const juce::ScopedLock sl (const_cast<juce::CriticalSection&> (connectionsLock));
+
+    for (auto& c : connections)
+    {
+        if (c->recordId != recordId)
+            continue;
+
+        const int count = c->monitorCount.load();
+
+        for (int i = count - 1; i >= 0 && i >= count - juce::jmin (max, Connection::monitorSize); --i)
+            out.push_back (c->monitor[i % Connection::monitorSize]);
+    }
+
+    return out;
+}
+
+LiveSynthPlugin* KeyboardManager::getKeysSynth (const juce::String& recordId)
+{
+    auto* c = findConnection (recordId);
+    return c != nullptr ? c->melodic.load() : nullptr;
+}
+
+LiveSynthPlugin* KeyboardManager::getPadsSynth (const juce::String& recordId)
+{
+    auto* c = findConnection (recordId);
+    return c != nullptr ? c->drums.load() : nullptr;
+}
+
+KeyboardStatus KeyboardManager::getStatus (const juce::String& recordId)
+{
+    KeyboardStatus st;
+    auto* c = findConnection (recordId);
+
+    if (c == nullptr)
+        return st;
+
+    st.portOpen = c->isVirtual || c->input != nullptr;
+    st.messages = c->received.load();
+
+    if (auto* p = c->melodic.load())
+    {
+        st.keysReady = p->hasInstrument();
+        st.keysReceived = p->getLiveMessagesReceived();
+        st.keysPlayed = p->getLiveMessagesPlayed();
+        st.keysBlocks = p->getBlocksRendered();
+        st.keysPeak = p->getRecentPeak();
+    }
+
+    if (auto* p = c->drums.load())
+        st.padsReady = p->hasInstrument();
+
+    for (auto& k : connected)
+    {
+        if (k.recordId != recordId)
+            continue;
+
+        if (auto* t = getActiveTrack (k))
+        {
+            if (auto* v = t->getVolumePlugin())
+                st.keysVolume = v->getSliderPos();
+
+            st.keysMuted = t->isMuted (true);
+            st.keysSound = t->state[tags::instrument].toString();
+        }
+    }
+
+    if (auto* rec = registry.findById (recordId))
+        if (st.keysSound.isEmpty())
+            st.keysSound = rec->instrumentId;
+
+    return st;
 }
 } // namespace zapada

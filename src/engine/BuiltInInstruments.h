@@ -5,17 +5,22 @@
 namespace zapada
 {
 namespace te = tracktion::engine;
+class LiveSynthPlugin;
 class Sf2Plugin;
 
 struct InstrumentInfo
 {
-    juce::String id;        // ej. "piano", "gm:40", "kit:8"
+    juce::String id;        // ej. "piano", "gm:40", "kit:8", "dx7:rom1a:10"
     juce::String label;     // lo que ve el usuario
     juce::String category;
-    int gmBank = 0;         // 0 = melódicos, 128 = baterías (-1 = no usa el banco SF2)
+    int gmBank = 0;         // 0 = melódicos, 128 = baterías
     int gmProgram = 0;
-    juce::String sfzFile;   // opcional: .sfz en la biblioteca que tiene prioridad sobre el banco SF2
+    juce::String sfzFile;   // opcional: .sfz (ruta relativa a la carpeta de la app o a la biblioteca)
     juce::String sf2File;   // opcional: ruta de otro banco .sf2 (bancos que agrega el usuario)
+    juce::String dx7Voice;  // opcional: sonido del DX7 ("dx7:rom1a:10")
+    float brightness = 0.0f;
+    float gainDb = 0.0f;
+    juce::String fallback;  // si el sonido no está (falta el paquete), se usa este
 };
 
 /** Un instrumento dentro de un archivo SoundFont. */
@@ -52,15 +57,26 @@ public:
         dentro de la app (Resources) y al lado del ejecutable. Puede no existir. */
     static juce::File findSoundFont();
 
-    /** Pone el instrumento en la pista (reemplaza el que hubiera). Si no hay ni SFZ ni banco,
-        cae al sinte interno para que siempre suene algo. */
+    /** ¿Está el archivo de este instrumento? (los pianos y el DX7 vienen en paquetes aparte) */
+    bool isAvailable (const InstrumentInfo&) const;
+
+    /** Pone el instrumento en la pista (reemplaza el que hubiera). Si no se puede cargar,
+        cae al de respaldo para que siempre suene algo. */
     bool loadInto (te::AudioTrack&, const juce::String& instrumentId);
 
-    /** El plugin SF2 de la pista, si tiene uno (se reutiliza al cambiar de instrumento,
-        así el cambio es instantáneo y no corta lo que suena). */
+    /** El instrumento interno de la pista (SF2, SFZ o DX7), si tiene uno. */
+    static LiveSynthPlugin* findSynth (te::AudioTrack&);
+
+    /** El plugin SF2 de la pista, si el instrumento es del banco GM. */
     static Sf2Plugin* findSf2 (te::AudioTrack&);
 
+    /** ¿Es un kit de batería? (para el secuenciador de pasos y el piano roll) */
+    bool isDrumKit (const juce::String& instrumentId) const;
+
 private:
+    juce::File resolveSfz (const juce::String&) const;
+    bool loadOnce (te::AudioTrack&, const InstrumentInfo&);
+
     te::Engine& engine;
     std::vector<InstrumentInfo> instruments;
     size_t numBuiltIn = 0;

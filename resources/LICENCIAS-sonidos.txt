@@ -1,0 +1,19 @@
+Sonidos que vienen con Zapada
+=============================
+
+pianos/salamander
+  Salamander Grand Piano V3 (Yamaha C5), de Alexander Holm.
+  Licencia Creative Commons Atribución 3.0 (CC-BY 3.0):
+  https://creativecommons.org/licenses/by/3.0/
+  Versión SFZ+FLAC de FreePats (http://freepats.zenvoid.org), reducida para Zapada:
+  8 de las 16 capas de velocidad, notas recortadas (hasta 14 s) con un fundido al final
+  y samples de 16 bits. Los cambios son de Zapada, no del autor.
+
+pianos/upright-kw
+  Upright Piano KW (piano vertical Kawai), de Gonzalo y Roberto (FreePats).
+  Dominio público (Creative Commons CC0 1.0). Sin cambios.
+
+dx7
+  Los cartuchos de fábrica del Yamaha DX7 (ROM1A a ROM4B, 256 sonidos), tal como se
+  distribuyen en https://yamahablackboxes.com/collection/yamaha-dx7-synthesizer/patches/
+  Yamaha DX7 es una marca de Yamaha Corporation; Zapada no tiene relación con Yamaha.

@@ -65,6 +65,8 @@ private:
     void editFavourites (const juce::String& recordId);
 
     Session& session;
+    juce::Component content;           // las tarjetas, dentro de un panel que se desliza si no entran
+    juce::Viewport viewport;
     juce::OwnedArray<KeyboardCard> cards;
     juce::Label hint { {}, u8"Enchufá un teclado MIDI y listo: se asigna solo."_s };
 };

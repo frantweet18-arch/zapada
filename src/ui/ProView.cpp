@@ -179,7 +179,24 @@ void ProView::resized()
         bar.removeFromLeft (6);
     }
 
-    hint.setBounds (bar);
+    // la ayuda va en un solo renglón: completa, corta o (si no entra) como globito del botón Pistas
+    {
+        const auto full = u8"Doble clic en un clip de teclado = piano roll  ·  S = dividir  ·  Supr = borrar  ·  Cmd/Ctrl + rueda = zoom"_s;
+        const auto brief = u8"Doble clic = piano roll  ·  S = dividir  ·  Supr = borrar"_s;
+
+        auto fits = [this, &bar] (const juce::String& s)
+        {
+            juce::GlyphArrangement ga;
+            ga.addLineOfText (hint.getFont(), s, 0.0f, 0.0f);
+            return ga.getBoundingBox (0, -1, true).getWidth() + 8.0f <= (float) bar.getWidth();
+        };
+
+        const auto text = fits (full) ? full : fits (brief) ? brief : juce::String();
+        hint.setText (text, juce::dontSendNotification);
+        hint.setMinimumHorizontalScale (1.0f);
+        tracksTab.setTooltip (full);
+        hint.setBounds (bar);
+    }
 
     if (pianoShown && ! mixerShown && ! effectsShown)
         pianoRoll.setBounds (r.removeFromBottom (juce::jmin (330, r.getHeight() / 2)));

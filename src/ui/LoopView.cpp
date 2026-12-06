@@ -1,7 +1,7 @@
 #include "LoopView.h"
 #include "engine/Text.h"
 #include "InstrumentPicker.h"
-#include "plugins/Sf2Plugin.h"
+#include "plugins/LiveSynthPlugin.h"
 #include <cmath>
 
 namespace zapada
@@ -172,13 +172,13 @@ void StepSequencer::toggle (int row, int step)
                                   step % 4 == 0 ? 110 : 95, 0, um);
 
         // se escucha al marcarlo
-        if (auto* sf2 = BuiltInInstruments::findSf2 (*t))
+        if (auto* sf2 = BuiltInInstruments::findSynth (*t))
         {
             sf2->pushLiveMidi (juce::MidiMessage::noteOn (10, pitch, (juce::uint8) 100));
             juce::Timer::callAfterDelay (150, [id = t->itemID, this, pitch]
             {
                 if (auto* tt = session.findTrack (id))
-                    if (auto* sf = BuiltInInstruments::findSf2 (*tt))
+                    if (auto* sf = BuiltInInstruments::findSynth (*tt))
                         sf->pushLiveMidi (juce::MidiMessage::noteOff (10, pitch));
             });
         }
@@ -311,6 +311,10 @@ LoopView::LoopView (Session& s, LoopController& l)
     addAndMakeVisible (addInstrument);
     addAndMakeVisible (addDrums);
 
+    vbar.setAutoHide (false);
+    vbar.addListener (this);
+    addChildComponent (vbar);
+
     startTimerHz (20);
 }
 
@@ -321,7 +325,48 @@ LoopView::~LoopView()
 
 int LoopView::colWidth() const
 {
-    return juce::jmax (84, (getWidth() - headerWidth - 8) / numScenes);
+    const int bar = vbar.isVisible() ? 12 : 0;
+    return juce::jmax (84, (getWidth() - headerWidth - 8 - bar) / numScenes);
+}
+
+int LoopView::rowsTop() const
+{
+    return controlsHeight + sceneBarHeight;
+}
+
+int LoopView::rowY (int row) const
+{
+    return rowsTop() + row * rowHeight - scrollY;
+}
+
+void LoopView::updateScroll()
+{
+    // cuando hay más pistas de las que entran, la grilla se desliza (rueda del mouse o la barra)
+    const int contentH = (int) session.getTracks().size() * rowHeight + 8;
+    const int visibleH = juce::jmax (0, getHeight() - rowsTop());
+    const bool needs = contentH > visibleH;
+
+    scrollY = juce::jlimit (0, juce::jmax (0, contentH - visibleH), scrollY);
+
+    if (vbar.isVisible() != needs)
+        vbar.setVisible (needs);
+
+    vbar.setBounds (getWidth() - 11, rowsTop(), 10, visibleH);
+    vbar.setRangeLimits (0.0, (double) contentH, juce::dontSendNotification);
+    vbar.setCurrentRange ((double) scrollY, (double) visibleH, juce::dontSendNotification);
+}
+
+void LoopView::scrollBarMoved (juce::ScrollBar*, double newStart)
+{
+    scrollY = juce::roundToInt (newStart);
+    repaint();
+}
+
+void LoopView::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    scrollY -= juce::roundToInt (w.deltaY * 240.0f);
+    updateScroll();
+    repaint();
 }
 
 juce::Rectangle<int> LoopView::sceneRect (int col) const
@@ -331,8 +376,7 @@ juce::Rectangle<int> LoopView::sceneRect (int col) const
 
 juce::Rectangle<int> LoopView::cellRect (int row, int col) const
 {
-    return { headerWidth + col * colWidth() + 2, controlsHeight + sceneBarHeight + row * rowHeight + 2,
-             colWidth() - 6, rowHeight - 6 };
+    return { headerWidth + col * colWidth() + 2, rowY (row) + 2, colWidth() - 6, rowHeight - 6 };
 }
 
 void LoopView::resized()
@@ -354,6 +398,7 @@ void LoopView::resized()
     toSong.setBounds (r.removeFromRight (150));
     r.removeFromRight (6);
     stopAll.setBounds (r.removeFromRight (100));
+    updateScroll();
 }
 
 void LoopView::paintCell (juce::Graphics& g, te::AudioTrack& t, int row, int col)
@@ -486,10 +531,17 @@ void LoopView::paint (juce::Graphics& g)
         return;
     }
 
+    // las filas se dibujan solo debajo de los encabezados de escena (al deslizarse no los tapan)
+    g.reduceClipRegion (0, rowsTop(), getWidth(), getHeight() - rowsTop());
+
     for (size_t row = 0; row < tracks.size(); ++row)
     {
         auto* t = tracks[row];
-        const int y = controlsHeight + sceneBarHeight + (int) row * rowHeight;
+        const int y = rowY ((int) row);
+
+        if (y + rowHeight < rowsTop() || y > getHeight())
+            continue;
+
         const auto colour = colourFor (*t);
 
         // encabezado de la fila
@@ -532,13 +584,14 @@ void LoopView::mouseMove (const juce::MouseEvent& e)
             c = col;
         }
 
-    for (size_t row = 0; row < tracks.size(); ++row)
-        for (int col = 0; col < numScenes; ++col)
-            if (cellRect ((int) row, col).contains (e.getPosition()))
-            {
-                r = (int) row;
-                c = col;
-            }
+    if (e.y >= rowsTop())
+        for (size_t row = 0; row < tracks.size(); ++row)
+            for (int col = 0; col < numScenes; ++col)
+                if (cellRect ((int) row, col).contains (e.getPosition()))
+                {
+                    r = (int) row;
+                    c = col;
+                }
 
     if (r != hoverRow || c != hoverCol)
     {
@@ -559,12 +612,15 @@ void LoopView::mouseDown (const juce::MouseEvent& e)
             return;
         }
 
+    if (e.y < rowsTop())
+        return;
+
     for (size_t row = 0; row < tracks.size(); ++row)
     {
         auto* t = tracks[row];
 
         // clic en el nombre del instrumento: abre el selector
-        const juce::Rectangle<int> instrumentArea (8, controlsHeight + sceneBarHeight + (int) row * rowHeight + 26, headerWidth - 24, 22);
+        const juce::Rectangle<int> instrumentArea (8, rowY ((int) row) + 26, headerWidth - 24, 22);
 
         if (instrumentArea.contains (e.getPosition()) && kindOf (*t) != TrackKind::audio)
         {
